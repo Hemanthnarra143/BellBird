@@ -46,6 +46,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useAuthStore } from '../store/useStore';
+import { apiFetch } from '../lib/api';
 import { useTranslationStore, SUPPORTED_LANGUAGES } from '../store/useTranslationStore';
 import clsx from 'clsx';
 
@@ -272,10 +273,18 @@ export default function ProfileSettingsModal({
     setTimeout(() => setPremiumFeedback(null), 3000);
   };
 
-  const handleTogglePrivate = () => {
+  const handleTogglePrivate = async () => {
     const val = !isPrivateAccount;
     setIsPrivateAccount(val);
     updateUser({ isPrivate: val });
+    try {
+      await apiFetch(`/api/users/${user?.id || 'me'}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isPrivate: val }),
+      });
+    } catch {
+      // ignore offline
+    }
   };
 
   const handleToggle2FA = () => {
@@ -654,7 +663,7 @@ export default function ProfileSettingsModal({
                           </div>
                           <button
                             type="button"
-                            onClick={() => alert('Data archive request received. An email with download link will be dispatched shortly.')}
+                            onClick={() => setAccountSaved(true)}
                             className="px-3 py-1 bg-white border border-gray-300 rounded-full font-semibold text-gray-700 hover:bg-gray-100"
                           >
                             Request
@@ -871,7 +880,7 @@ export default function ProfileSettingsModal({
                           </div>
                           <button
                             type="button"
-                            onClick={() => alert('Successfully terminated all remote sessions.')}
+                            onClick={() => setPremiumFeedback('Remote sessions revoked.')}
                             className="text-xs text-red-500 font-semibold hover:underline pt-1 block"
                           >
                             Log out of all other sessions

@@ -14,7 +14,9 @@ import {
   Palette,
 } from 'lucide-react';
 import { useAuthStore } from '../store/useStore';
+import { apiFetch } from '../lib/api';
 import { compressImage } from '../utils/imageUtils';
+import { safeAvatarSrc } from '../utils/avatarFallback';
 import clsx from 'clsx';
 
 interface EditProfileModalProps {
@@ -55,7 +57,7 @@ export default function EditProfileModal({
   const [bio, setBio] = useState('');
   const [location, setLocation] = useState('');
   const [website, setWebsite] = useState('');
-  const [avatar, setAvatar] = useState('');
+  const [avatar, setAvatar] = useState(() => safeAvatarSrc(user?.avatar, user?.name));
   const [coverImage, setCoverImage] = useState('');
 
   const [isSaving, setIsSaving] = useState(false);
@@ -147,9 +149,8 @@ export default function EditProfileModal({
         coverImage: coverImage.trim(),
       };
 
-      const res = await fetch(`/api/users/${user?.id || '1'}`, {
+      const res = await apiFetch(`/api/users/${user?.id || 'me'}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
 
@@ -370,11 +371,11 @@ export default function EditProfileModal({
             <div className="flex justify-between items-end relative -mt-12 sm:-mt-14 mb-4">
               <div className="relative group">
                 <img
-                  src={avatar}
+                  src={safeAvatarSrc(avatar, name || user?.name)}
                   alt="Profile Avatar"
                   referrerPolicy="no-referrer"
                   onError={(e) => {
-                    e.currentTarget.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(name || 'BellBird')}&background=1769FF&color=fff`;
+                    e.currentTarget.src = safeAvatarSrc(null, name || user?.name);
                   }}
                   className="w-24 h-24 sm:w-28 sm:h-28 rounded-full border-4 border-white bg-white object-cover shadow-md"
                 />

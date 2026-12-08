@@ -1,20 +1,26 @@
 import { create } from 'zustand';
 
-interface User {
+export interface User {
   id: string;
   username: string;
   name: string;
   avatar: string;
   email?: string;
+  phone?: string | null;
+  phoneVerified?: boolean;
   provider?: string;
-  coverImage?: string;
+  coverImage?: string | null;
   bio: string;
-  location?: string;
-  website?: string;
+  location?: string | null;
+  website?: string | null;
+  role?: string;
   followers: number;
   following: number;
   isPremium?: boolean;
+  isVerified?: boolean;
   isPrivate?: boolean;
+  isSuspended?: boolean;
+  isBanned?: boolean;
   allowDMs?: boolean;
   twoFactor?: boolean;
   dataSaver?: boolean;
@@ -22,100 +28,105 @@ interface User {
   fontSize?: 'small' | 'medium' | 'large';
 }
 
-const DEFAULT_USER: User = {
-  id: '1',
-  username: 'bellbird_user',
-  name: 'BellBird User',
-  email: 'demo@bellbird.app',
-  avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
-  coverImage: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1200',
-  bio: 'Product designer & creative thinker. Exploring new interfaces.',
-  location: 'San Francisco, CA',
-  website: 'https://bellbird.app',
-  followers: 1240,
-  following: 382,
-  isPremium: true,
-  isPrivate: false,
-  allowDMs: true,
-  twoFactor: false,
-  fontSize: 'medium',
-};
+export type ThemeMode = 'light' | 'dark';
 
-const getStoredUser = (): User | null => {
+function getInitialTheme(): ThemeMode {
+  if (typeof window === 'undefined') return 'light';
   try {
-    const raw = localStorage.getItem('bellbird_user');
-    if (raw) return JSON.parse(raw);
+    const saved = localStorage.getItem('bellbird_theme');
+    if (saved === 'dark' || saved === 'light') {
+      document.documentElement.classList.toggle('dark', saved === 'dark');
+      return saved;
+    }
+    const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+    const mode: ThemeMode = prefersDark ? 'dark' : 'light';
+    document.documentElement.classList.toggle('dark', mode === 'dark');
+    return mode;
   } catch {
-    // ignore
+    return 'light';
   }
-  return DEFAULT_USER;
-};
-
-const getStoredToken = (): string | null => {
-  try {
-    const raw = localStorage.getItem('bellbird_token');
-    if (raw) return raw;
-  } catch {
-    // ignore
-  }
-  return 'demo-jwt-token';
-};
+}
 
 interface AuthState {
   user: User | null;
+  /** Stored strictly in JS memory (never localStorage or sessionStorage) */
   token: string | null;
+  authReady: boolean;
+  theme: ThemeMode;
   isComposeOpen: boolean;
   newPostCount: number;
+  unreadNotifications: number;
   bookmarks: string[];
+  setAuthReady: (ready: boolean) => void;
   login: (user: User, token: string) => void;
   logout: () => void;
   updateUser: (fields: Partial<User>) => void;
+  setTheme: (theme: ThemeMode) => void;
+  toggleTheme: () => void;
   openCompose: () => void;
   closeCompose: () => void;
   triggerFeedRefresh: () => void;
+  setUnreadNotifications: (count: number) => void;
+  incrementUnreadNotifications: () => void;
+  setBookmarks: (ids: string[]) => void;
   toggleBookmark: (postId: string) => void;
   clearAllBookmarks: () => void;
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
-  user: getStoredUser(),
-  token: getStoredToken(),
+  user: null,
+  token: null,
+  authReady: false,
+  theme: getInitialTheme(),
   isComposeOpen: false,
   newPostCount: 0,
-  bookmarks: ['101', '103'], // Pre-seeded with favorites
-  login: (user, token) => {
-    try {
-      localStorage.setItem('bellbird_user', JSON.stringify(user));
-      localStorage.setItem('bellbird_token', token);
-    } catch (e) {
-      console.error(e);
-    }
-    set({ user, token });
-  },
-  logout: () => {
-    try {
-      localStorage.removeItem('bellbird_user');
-      localStorage.removeItem('bellbird_token');
-    } catch (e) {
-      console.error(e);
-    }
-    set({ user: null, token: null, isComposeOpen: false });
-  },
+  unreadNotifications: 0,
+  bookmarks: [],
+  setAuthReady: (ready) => set({ authReady: ready }),
+  login: (user, token) => set({ user, token, authReady: true }),
+  logout: () =>
+    set({
+      user: null,
+      token: null,
+      isComposeOpen: false,
+      bookmarks: [],
+      unreadNotifications: 0,
+    }),
   updateUser: (fields) =>
+    set((state) => ({
+      user: state.user ? { ...state.user, ...fields } : null,
+    })),
+  setTheme: (theme) => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', theme === 'dark');
+    }
+    try {
+      localStorage.setItem('bellbird_theme', theme);
+    } catch {
+      // ignore storage failure
+    }
+    set({ theme });
+  },
+  toggleTheme: () =>
     set((state) => {
-      const updated = state.user ? { ...state.user, ...fields } : null;
-      if (updated) {
-        try {
-          localStorage.setItem('bellbird_user', JSON.stringify(updated));
-        } catch (e) {
-          console.error(e);
-        }
+      const next: ThemeMode = state.theme === 'dark' ? 'light' : 'dark';
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.toggle('dark', next === 'dark');
       }
-      return { user: updated };
+      try {
+        localStorage.setItem('bellbird_theme', next);
+      } catch {
+        // ignore storage failure
+      }
+      return { theme: next };
     }),
   openCompose: () => set({ isComposeOpen: true }),
   closeCompose: () => set({ isComposeOpen: false }),
   triggerFeedRefresh: () => set((state) => ({ newPostCount: state.newPostCount + 1 })),
+  setUnreadNotifications: (count) => set({ unreadNotifications: Math.max(0, count) }),
+  incrementUnreadNotifications: () =>
+    set((state) => ({ unreadNotifications: state.unreadNotifications + 1 })),
+  setBookmarks: (ids) => set({ bookmarks: ids }),
   toggleBookmark: (postId) =>
     set((state) => {
       const exists = state.bookmarks.includes(postId);

@@ -4,12 +4,21 @@ on:
   workflow_dispatch:
     inputs:
       host_url:
-        description: 'Your production web URL (e.g. https://yourdomain.com)'
+        description: 'Live web app URL (leave default to use your Cloud Run URL)'
         required: false
-        default: 'https://bellbird.app'
+        default: 'https://ais-pre-vscdkehkqshnmwpqrnadce-394318060282.asia-east1.run.app'
+      version_code:
+        description: 'Android versionCode (leave blank to auto-increment)'
+        required: false
+        default: ''
+      version_name:
+        description: 'Android versionName (e.g. 1.0.1)'
+        required: false
+        default: '1.0.1'
   push:
     branches:
       - main
+      - master
     paths:
       - 'public/**'
       - 'twa-manifest.json'
@@ -18,7 +27,7 @@ on:
 
 jobs:
   build-aab:
-    name: Generate Android App Bundle (.aab)
+    name: Generate Signed Play Console App Bundle (.aab)
     runs-on: ubuntu-latest
 
     steps:
@@ -31,23 +40,22 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: Install Bubblewrap CLI
-        run: npm install -g @bubblewrap/cli
+      - name: Ensure Android Launcher Icons Exist
+        run: node scripts/generate-icons.js
 
-      - name: Prepare Signing Keystore
+      - name: Prepare Release Keystore (No Secrets Required)
         run: |
-          mkdir -p ~/.bubblewrap
-          if [ -n "${{ secrets.ORIGINAL_KEYSTORE_BASE64 }}" ]; then
-            echo "Using custom keystore from GitHub Secrets..."
-            echo "${{ secrets.ORIGINAL_KEYSTORE_BASE64 }}" | base64 -d > ./android/bellbird-release.keystore
-          elif [ -f "./android/bellbird-release.keystore" ]; then
-            echo "Using committed release keystore..."
-          else
+          if [ ! -f "./android/bellbird-release.keystore" ]; then
             echo "Generating release keystore..."
             keytool -genkeypair -v \
               -keystore ./android/bellbird-release.keystore \
@@ -57,65 +65,53 @@ jobs:
               -validity 10000 \
               -storepass bellbird123 \
               -keypass bellbird123 \
-              -dname "CN=BellBird, OU=Mobile, O=BellBird App, L=San Francisco, S=CA, C=US"
+              -dname "CN=BellBird, OU=Mobile, O=BellBird, L=San Francisco, S=CA, C=US"
+          else
+            echo "Using included release keystore (android/bellbird-release.keystore)."
           fi
 
-          # Export PEM certificate for Google Play Console Upload Key Reset
           keytool -export -rfc \
             -keystore ./android/bellbird-release.keystore \
             -alias bellbird \
             -file ./android/upload_certificate.pem \
-            -storepass bellbird123 || true
+            -storepass bellbird123
 
-      - name: Update Target URL and Package Name in TWA Manifest
+      - name: Build Signed Android App Bundle (.aab) with Gradle (targetSdk 35)
         run: |
-          TARGET_URL="${{ github.event.inputs.host_url || 'https://bellbird.app' }}"
+          TARGET_URL="${{ github.event.inputs.host_url || 'https://ais-pre-vscdkehkqshnmwpqrnadce-394318060282.asia-east1.run.app' }}"
           DOMAIN=$(echo "$TARGET_URL" | sed -e 's|^[^/]*//||' -e 's|/.*$||')
-          echo "Building Android Bundle for domain: $DOMAIN with package: com.bellbird.myapp"
-          node -e '
-            const fs = require("fs");
-            const twa = JSON.parse(fs.readFileSync("twa-manifest.json", "utf8"));
-            twa.packageId = "com.bellbird.myapp";
-            twa.host = "'"$DOMAIN"'";
-            twa.fullScopeUrl = "'"$TARGET_URL"'/";
-            twa.signing = {
-              file: "./android/bellbird-release.keystore",
-              alias: "bellbird"
-            };
-            fs.writeFileSync("twa-manifest.json", JSON.stringify(twa, null, 2));
-          '
-
-      - name: Generate and Build Android App Bundle (.aab)
-        run: |
-          # Use bubblewrap with automated answers for passwords
-          printf "bellbird123\nbellbird123\n" | bubblewrap build --skipPwaValidation || {
-            echo "Building via Gradle fallback..."
-            cd android
-            chmod +x ./gradlew 2>/dev/null || true
-            gradle bundleRelease || ./gradlew bundleRelease
-            cd ..
-          }
-
-          # Locate and copy generated .aab bundle to root
-          find . -name "*.aab" -exec cp {} ./BellBird-release.aab \;
-          if [ ! -f "./BellBird-release.aab" ]; then
-            echo "Warning: .aab file was not found in standard paths, checking all build outputs:"
-            find . -name "*release*" -ls
+          VER_CODE="${{ github.event.inputs.version_code }}"
+          if [ -z "$VER_CODE" ]; then
+            VER_CODE=$(( ${{ github.run_number }} + 1 ))
           fi
+          VER_NAME="${{ github.event.inputs.version_name || '1.0.1' }}"
 
-      - name: Upload Android App Bundle & Certificates
+          echo "Building com.bellbird.myapp v${VER_NAME} (versionCode ${VER_CODE}) for host ${DOMAIN}"
+
+          gradle -p android bundleRelease --no-daemon \
+            -PAPP_HOST="$DOMAIN" \
+            -PAPP_VERSION_CODE="$VER_CODE" \
+            -PAPP_VERSION_NAME="$VER_NAME" \
+            -PRELEASE_STORE_FILE="${{ github.workspace }}/android/bellbird-release.keystore" \
+            -PRELEASE_STORE_PASSWORD="bellbird123" \
+            -PRELEASE_KEY_ALIAS="bellbird" \
+            -PRELEASE_KEY_PASSWORD="bellbird123"
+
+          cp android/app/build/outputs/bundle/release/app-release.aab ./BellBird-release.aab
+          jarsigner -verify -verbose -certs ./BellBird-release.aab | tail -n 10
+          ls -lh ./BellBird-release.aab
+
+      - name: Upload Android App Bundle & Upload Certificate
         uses: actions/upload-artifact@v4
         with:
           name: BellBird-release-aab
           path: |
             ./BellBird-release.aab
-            ./android/bellbird-release.keystore
             ./android/upload_certificate.pem
-          retention-days: 14
+            ./android/bellbird-release.keystore
+          retention-days: 30
 
-      - name: Display Key Fingerprints for Google Play Verification
+      - name: Print Signing Certificate Fingerprints
         run: |
-          echo "=========================================================="
-          echo "Certificate Fingerprints for this Bundle:"
-          echo "=========================================================="
-          keytool -list -v -keystore ./android/bellbird-release.keystore -alias bellbird -storepass bellbird123 | grep -A 3 "Certificate fingerprints:" || true
+          echo "=== Upload Key Certificate Fingerprints ==="
+          keytool -list -v -keystore ./android/bellbird-release.keystore -alias bellbird -storepass bellbird123 | grep -E "SHA1:|SHA256:" || true

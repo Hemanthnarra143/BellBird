@@ -18,7 +18,9 @@ import {
   Lock,
 } from 'lucide-react';
 import { compressImage, getCameraStream, stopCameraStream, hasCameraDevice } from '../utils/imageUtils';
+import { safeAvatarSrc } from '../utils/avatarFallback';
 import { useAuthStore } from '../store/useStore';
+import { apiFetch } from '../lib/api';
 import clsx from 'clsx';
 
 interface ChangeAvatarModalProps {
@@ -47,7 +49,9 @@ export default function ChangeAvatarModal({
   const updateUser = useAuthStore((state) => state.updateUser);
 
   const [activeTab, setActiveTab] = useState<'device' | 'live-camera' | 'presets' | 'url'>('device');
-  const [selectedPreview, setSelectedPreview] = useState<string>(currentUser?.avatar || '');
+  const [selectedPreview, setSelectedPreview] = useState<string>(() =>
+    safeAvatarSrc(currentUser?.avatar, currentUser?.name)
+  );
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -103,7 +107,7 @@ export default function ChangeAvatarModal({
   // Sync initial avatar when modal opens
   useEffect(() => {
     if (isOpen && currentUser) {
-      setSelectedPreview(currentUser.avatar || PRESET_AVATARS[0].url);
+      setSelectedPreview(safeAvatarSrc(currentUser.avatar, currentUser.name));
       setErrorMessage('');
       setCameraError('');
       setActiveTab('device');
@@ -232,16 +236,14 @@ export default function ChangeAvatarModal({
     setErrorMessage('');
 
     try {
-      let res = await fetch(`/api/users/${currentUser?.id || '1'}/avatar`, {
+      let res = await apiFetch(`/api/users/${currentUser?.id || 'me'}/avatar`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ avatar: selectedPreview }),
       });
 
       if (!res.ok) {
-        res = await fetch(`/api/users/${currentUser?.id || '1'}`, {
+        res = await apiFetch(`/api/users/${currentUser?.id || 'me'}`, {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ avatar: selectedPreview }),
         });
       }
@@ -358,13 +360,11 @@ export default function ChangeAvatarModal({
                   </div>
                 ) : (
                   <img
-                    src={selectedPreview}
+                    src={safeAvatarSrc(selectedPreview, currentUser?.name)}
                     alt="Selected Avatar preview"
                     className="w-full h-full object-cover"
                     onError={(e) => {
-                      e.currentTarget.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(
-                        currentUser?.name || 'User'
-                      )}&background=1769FF&color=fff`;
+                      e.currentTarget.src = safeAvatarSrc(null, currentUser?.name);
                     }}
                   />
                 )}

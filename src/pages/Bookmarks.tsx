@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { useAuthStore } from '../store/useStore';
+import { apiFetch } from '../lib/api';
 import PostCard, { Post } from '../components/PostCard';
 import TranslationHeaderWidget from '../components/TranslationHeaderWidget';
-import { Bookmark, Trash2, ArrowLeft, Search, Sparkles } from 'lucide-react';
+import { Bookmark, Trash2, ArrowLeft, Search } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 
 export default function Bookmarks() {
   const user = useAuthStore((state) => state.user);
-  const bookmarks = useAuthStore((state) => state.bookmarks);
   const clearAllBookmarks = useAuthStore((state) => state.clearAllBookmarks);
   const navigate = useNavigate();
 
@@ -16,43 +16,42 @@ export default function Bookmarks() {
   const [searchQuery, setSearchQuery] = useState('');
   const [showClearConfirm, setShowClearConfirm] = useState(false);
 
-  const fetchBookmarks = async () => {
-    setLoading(true);
-    try {
-      const postsRes = await fetch('/api/posts');
-      if (postsRes.ok) {
-        const allPosts: Post[] = await postsRes.json();
-        setBookmarkedPosts(allPosts.filter((p) => bookmarks.includes(p.id)));
-      } else {
-        const res = await fetch('/api/bookmarks');
-        if (res.ok) {
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      setLoading(true);
+      try {
+        const res = await apiFetch('/api/bookmarks');
+        if (res.ok && !cancelled) {
           const data = await res.json();
-          setBookmarkedPosts(data.filter((p: Post) => bookmarks.includes(p.id)));
+          setBookmarkedPosts(Array.isArray(data) ? data : []);
         }
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-    } catch (err) {
-      console.error('Error fetching bookmarks:', err);
-    } finally {
-      setLoading(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleLike = async (postId: string) => {
+    const res = await apiFetch(`/api/posts/${postId}/like`, { method: 'POST' });
+    if (res.ok) {
+      const updated = await res.json();
+      setBookmarkedPosts((prev) => prev.map((p) => (p.id === postId ? updated : p)));
     }
   };
 
-  useEffect(() => {
-    fetchBookmarks();
-  }, [bookmarks]);
-
-  const handleLike = async (postId: string) => {
-    try {
-      const res = await fetch(`/api/posts/${postId}/like`, { method: 'POST' });
-      const updatedPost = await res.json();
-      setBookmarkedPosts((prev) => prev.map((p) => (p.id === postId ? updatedPost : p)));
-    } catch (err) {
-      console.error(err);
+  const handleRepost = async (postId: string) => {
+    const res = await apiFetch(`/api/posts/${postId}/repost`, { method: 'POST' });
+    if (res.ok) {
+      const updated = await res.json();
+      setBookmarkedPosts((prev) => prev.map((p) => (p.id === postId ? updated : p)));
     }
   };
 
   const handleBookmarkToggle = (postId: string) => {
-    // If unbookmarked, remove from list
     setBookmarkedPosts((prev) => prev.filter((p) => p.id !== postId));
   };
 
@@ -60,14 +59,9 @@ export default function Bookmarks() {
     clearAllBookmarks();
     setBookmarkedPosts([]);
     setShowClearConfirm(false);
-    try {
-      await fetch('/api/bookmarks', { method: 'DELETE' });
-    } catch (err) {
-      console.error('Error clearing bookmarks:', err);
-    }
+    await apiFetch('/api/bookmarks', { method: 'DELETE' });
   };
 
-  // Filter bookmarked posts by local search
   const filteredPosts = bookmarkedPosts.filter(
     (post) =>
       post.content.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -76,56 +70,55 @@ export default function Bookmarks() {
   );
 
   return (
-    <div className="w-full bg-white pb-24 min-h-screen">
-      {/* Sticky Header */}
-      <div className="sticky top-0 z-30 bg-white/85 backdrop-blur-md border-b border-gray-100 p-3 px-4 flex items-center justify-between">
+    <div className="w-full bg-white dark:bg-slate-950 pb-24 min-h-screen transition-colors">
+      <header className="sticky top-0 z-30 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between">
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={() => navigate(-1)}
             aria-label="Back"
-            className="p-2 hover:bg-gray-100 rounded-full transition-colors md:hidden"
+            className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors md:hidden cursor-pointer"
           >
-            <ArrowLeft size={20} />
+            <ArrowLeft size={19} />
           </button>
           <div>
-            <h1 className="text-xl font-bold text-[#0A192F]">Bookmarks</h1>
-            <p className="text-xs text-gray-500">@{user?.username || 'bellbird_user'}</p>
+            <h1 className="text-lg font-bold text-[#0A192F] dark:text-white">Bookmarks</h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400">@{user?.username}</p>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
           <TranslationHeaderWidget />
-
           {bookmarkedPosts.length > 0 && (
             <button
               type="button"
               onClick={() => setShowClearConfirm(true)}
-              className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-colors flex items-center gap-1.5 text-xs font-semibold min-h-[36px] min-w-[36px] justify-center"
-              aria-label="Clear all bookmarks"
+              className="p-2 text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-full transition-colors flex items-center gap-1 text-xs font-semibold cursor-pointer"
             >
-              <Trash2 size={16} />
+              <Trash2 size={15} />
               <span className="hidden sm:inline">Clear all</span>
             </button>
           )}
         </div>
-      </div>
+      </header>
 
-      {/* Clear Confirmation Banner */}
       {showClearConfirm && (
-        <div className="p-4 bg-red-50 border-b border-red-100 flex items-center justify-between animate-in fade-in">
-          <p className="text-xs text-red-800 font-medium">
-            Clear all saved bookmarks? This action cannot be undone.
+        <div className="p-4 bg-red-50 dark:bg-red-950/40 border-b border-red-200 dark:border-red-900 flex items-center justify-between gap-3">
+          <p className="text-xs text-red-800 dark:text-red-200 font-medium">
+            Remove all saved bookmarks?
           </p>
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={() => setShowClearConfirm(false)}
-              className="px-3 py-1 bg-white border border-gray-200 rounded-full text-xs font-semibold text-gray-700 hover:bg-gray-50"
+              className="px-3 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-full text-xs font-semibold cursor-pointer"
             >
               Cancel
             </button>
             <button
+              type="button"
               onClick={handleClearAll}
-              className="px-3 py-1 bg-red-600 text-white rounded-full text-xs font-bold hover:bg-red-700"
+              className="px-3 py-1 bg-red-600 text-white rounded-full text-xs font-bold hover:bg-red-700 cursor-pointer"
             >
               Clear
             </button>
@@ -133,63 +126,52 @@ export default function Bookmarks() {
         </div>
       )}
 
-      {/* Search Inside Bookmarks Bar */}
       {bookmarkedPosts.length > 1 && (
-        <div className="p-3 px-4 border-b border-gray-100 bg-gray-50/50">
+        <div className="p-3 px-4 border-b border-slate-200/80 dark:border-slate-800">
           <div className="relative">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" size={15} />
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={15} />
             <input
               type="text"
-              placeholder="Search your saved bookmarks..."
+              placeholder="Filter saved bookmarks..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-4 py-2 bg-white border border-gray-200 rounded-full text-xs text-gray-900 placeholder:text-gray-400 focus:outline-none focus:border-[#1769FF]"
+              className="w-full pl-9 pr-4 py-2 bg-slate-100 dark:bg-slate-900 border border-transparent focus:border-[#1769FF] rounded-full text-xs text-slate-900 dark:text-white focus:outline-none"
             />
           </div>
         </div>
       )}
 
-      {/* Bookmarked Posts Feed */}
       {loading ? (
-        <div className="flex flex-col items-center justify-center p-16">
-          <div className="w-8 h-8 border-3 border-[#1769FF] border-t-transparent rounded-full animate-spin mb-3"></div>
-          <p className="text-xs text-gray-400">Loading your saved chirps...</p>
-        </div>
-      ) : filteredPosts.length > 0 ? (
-        <div className="divide-y divide-gray-100">
-          {filteredPosts.map((post) => (
-            <PostCard
-              key={post.id}
-              post={post}
-              onLike={handleLike}
-              onBookmark={handleBookmarkToggle}
-            />
+        <div className="p-8 space-y-4 animate-pulse">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="h-24 bg-slate-100 dark:bg-slate-900 rounded-xl" />
           ))}
         </div>
-      ) : bookmarkedPosts.length === 0 ? (
-        /* Empty State (Twitter Style) */
+      ) : filteredPosts.length > 0 ? (
+        filteredPosts.map((post) => (
+          <PostCard
+            key={post.id}
+            post={post}
+            onLike={handleLike}
+            onRepost={handleRepost}
+            onBookmark={handleBookmarkToggle}
+          />
+        ))
+      ) : (
         <div className="p-12 text-center max-w-sm mx-auto flex flex-col items-center">
-          <div className="w-16 h-16 rounded-full bg-blue-50 text-[#1769FF] flex items-center justify-center mb-4 ring-8 ring-blue-50/50">
-            <Bookmark size={30} className="fill-[#1769FF]" />
+          <div className="w-14 h-14 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-[#1769FF] flex items-center justify-center mb-4">
+            <Bookmark size={26} />
           </div>
-          <h2 className="text-xl font-bold text-[#0A192F] mb-1.5">Save posts for later</h2>
-          <p className="text-sm text-gray-500 mb-6 leading-relaxed">
-            Don&apos;t let the good ones fly away! Tap the bookmark icon under any chirp to save it here for later viewing.
+          <h2 className="text-lg font-bold text-[#0A192F] dark:text-white mb-1">Save posts for later</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mb-5">
+            Tap the bookmark button under any post to keep it in your private saved library.
           </p>
           <Link
             to="/"
-            className="px-6 py-2.5 bg-[#1769FF] hover:bg-blue-600 text-white font-bold rounded-full text-sm shadow-md shadow-blue-500/20 transition-all active:scale-95"
+            className="px-5 py-2.5 bg-[#1769FF] hover:bg-blue-600 text-white font-bold rounded-full text-xs transition-colors"
           >
             Explore Feed
           </Link>
-        </div>
-      ) : (
-        /* No search results within bookmarks */
-        <div className="p-10 text-center text-gray-500">
-          <p className="text-sm font-semibold text-gray-800 mb-1">
-            No bookmarks matching &ldquo;{searchQuery}&rdquo;
-          </p>
-          <p className="text-xs text-gray-400">Try searching with a different term.</p>
         </div>
       )}
     </div>

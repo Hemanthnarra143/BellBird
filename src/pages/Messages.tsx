@@ -1,162 +1,385 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { useAuthStore } from '../store/useStore';
-import { Send, MailPlus } from 'lucide-react';
+import { apiFetch } from '../lib/api';
+import { Send, ArrowLeft, Users, MessageSquare, Hash } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
+import { safeAvatarSrc } from '../utils/avatarFallback';
+import clsx from 'clsx';
+
+interface ChatUser {
+  id: string;
+  name: string;
+  username: string;
+  avatar: string;
+}
+
+interface GroupRoom {
+  roomId: string;
+  name: string;
+  description: string;
+}
+
+interface ChatMessage {
+  id: string;
+  senderId: string;
+  receiverId?: string | null;
+  groupRoomId?: string | null;
+  content: string;
+  createdAt: string;
+  sender?: ChatUser | null;
+}
 
 export default function Messages() {
-  const [conversations, setConversations] = useState<any[]>([]);
-  const [activeChat, setActiveChat] = useState<any>(null);
-  const [messages, setMessages] = useState<any[]>([]);
-  const [input, setInput] = useState('');
   const user = useAuthStore((state) => state.user);
+  const [tab, setTab] = useState<'direct' | 'groups'>('direct');
+  const [directList, setDirectList] = useState<Array<{ user: ChatUser; lastMessage: ChatMessage | null }>>([]);
+  const [groups, setGroups] = useState<GroupRoom[]>([]);
+  const [activeDirect, setActiveDirect] = useState<ChatUser | null>(null);
+  const [activeGroup, setActiveGroup] = useState<GroupRoom | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [input, setInput] = useState('');
+  const [sending, setSending] = useState(false);
+
+  const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const fetchConversations = async () => {
+    let cancelled = false;
+    (async () => {
+      setLoading(true);
       try {
-        const res = await fetch('/api/conversations');
-        const data = await res.json();
-        setConversations(data);
-      } catch (err) {
-        console.error(err);
+        const res = await apiFetch('/api/conversations');
+        if (res.ok && !cancelled) {
+          const data = await res.json();
+          setDirectList(Array.isArray(data.direct) ? data.direct : []);
+          setGroups(Array.isArray(data.groups) ? data.groups : []);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
       }
+    })();
+    return () => {
+      cancelled = true;
     };
-    fetchConversations();
   }, []);
 
-  const openChat = async (convUser: any) => {
-    setActiveChat(convUser);
+  // Scroll to newest message
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length]);
+
+  // Listen for live WebSocket messages
+  useEffect(() => {
+    const onLiveMessage = (e: Event) => {
+      const msg = (e as CustomEvent).detail as ChatMessage;
+      if (!msg?.id) return;
+
+      if (msg.groupRoomId && activeGroup && msg.groupRoomId === activeGroup.roomId) {
+        setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+      } else if (!msg.groupRoomId && activeDirect) {
+        const matchesDirect =
+          (msg.senderId === activeDirect.id && msg.receiverId === user?.id) ||
+          (msg.senderId === user?.id && msg.receiverId === activeDirect.id);
+        if (matchesDirect) {
+          setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+        }
+      }
+    };
+
+    window.addEventListener('bellbird:message', onLiveMessage);
+    return () => window.removeEventListener('bellbird:message', onLiveMessage);
+  }, [activeDirect, activeGroup, user?.id]);
+
+  const openDirectChat = async (target: ChatUser) => {
+    setActiveGroup(null);
+    setActiveDirect(target);
     try {
-      const res = await fetch(`/api/messages/${convUser.id}`);
-      const data = await res.json();
-      setMessages(data);
-    } catch (err) {
-      console.error(err);
+      const res = await apiFetch(`/api/messages/${target.id}`);
+      if (res.ok) {
+        const data = await res.json();
+        setMessages(Array.isArray(data) ? data : []);
+      }
+    } catch {
+      setMessages([]);
+    }
+  };
+
+  const openGroupRoom = async (room: GroupRoom) => {
+    setActiveDirect(null);
+    setActiveGroup(room);
+    try {
+      const res = await apiFetch(`/api/messages/group/${encodeURIComponent(room.roomId)}`);
+      if (res.ok) {
+        const data = await res.json();
+        setMessages(Array.isArray(data) ? data : []);
+      }
+    } catch {
+      setMessages([]);
     }
   };
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!input.trim() || !activeChat) return;
-    
+    if (!input.trim() || sending || (!activeDirect && !activeGroup)) return;
+    setSending(true);
+
     try {
-      const res = await fetch('/api/messages', {
+      const payload = activeGroup
+        ? { groupRoomId: activeGroup.roomId, groupName: activeGroup.name, content: input.trim() }
+        : { receiverId: activeDirect!.id, content: input.trim() };
+
+      const res = await apiFetch('/api/messages', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          receiverId: activeChat.id, 
-          content: input,
-          senderId: user?.id
-        })
+        body: JSON.stringify(payload),
       });
-      const newMsg = await res.json();
-      setMessages([...messages, newMsg]);
-      setInput('');
-    } catch (err) {
-      console.error(err);
+
+      if (res.ok) {
+        const created = await res.json();
+        setMessages((prev) => (prev.some((m) => m.id === created.id) ? prev : [...prev, created]));
+        setInput('');
+      }
+    } finally {
+      setSending(false);
     }
   };
 
+  const hasActiveThread = Boolean(activeDirect || activeGroup);
+
   return (
-    <div className="w-full bg-white h-full flex flex-col md:flex-row pb-16 md:pb-0 relative min-h-screen">
-      {/* Conversations List */}
-      <div className={`w-full md:w-80 md:border-r border-gray-100 flex flex-col h-screen md:h-auto ${activeChat ? 'hidden md:flex' : 'flex'}`}>
-        <div className="sticky top-0 z-10 bg-white/80 backdrop-blur-md border-b border-gray-100 p-4 flex justify-between items-center">
-          <h1 className="text-xl font-bold text-[#0A192F]">Messages</h1>
-          <button className="p-2 hover:bg-gray-100 rounded-full transition-colors text-[#0A192F]">
-            <MailPlus size={20} />
-          </button>
-        </div>
-        <div className="flex-1 overflow-y-auto">
-          {conversations.map((conv) => (
-            <div 
-              key={conv.user.id} 
-              onClick={() => openChat(conv.user)}
-              className="p-4 flex gap-3 hover:bg-gray-50 cursor-pointer transition-colors border-b border-gray-100 last:border-0"
+    <div className="w-full bg-white dark:bg-slate-950 h-[calc(100vh-4rem)] md:h-screen flex flex-col md:flex-row relative transition-colors">
+      {/* Conversations & Group Rooms List */}
+      <div
+        className={clsx(
+          'w-full md:w-72 md:border-r border-slate-200 dark:border-slate-800 flex flex-col h-full',
+          hasActiveThread ? 'hidden md:flex' : 'flex'
+        )}
+      >
+        <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
+          <h1 className="text-lg font-bold text-[#0A192F] dark:text-white">Messages</h1>
+          <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-xl text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => setTab('direct')}
+              className={clsx(
+                'py-2 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer',
+                tab === 'direct'
+                  ? 'bg-white dark:bg-slate-800 text-[#1769FF] shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              )}
             >
-              <img src={conv.user.avatar} className="w-12 h-12 rounded-full object-cover" alt="avatar" />
-              <div className="flex-1 min-w-0">
-                <div className="flex justify-between items-baseline mb-0.5">
-                  <h3 className="font-bold text-[#0A192F] truncate">{conv.user.name}</h3>
-                  {conv.lastMessage && (
-                    <span className="text-xs text-gray-500 whitespace-nowrap ml-2">
-                      {formatDistanceToNow(new Date(conv.lastMessage.createdAt), { addSuffix: false })}
-                    </span>
-                  )}
+              <MessageSquare size={13} />
+              <span>Direct</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('groups')}
+              className={clsx(
+                'py-2 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer',
+                tab === 'groups'
+                  ? 'bg-white dark:bg-slate-800 text-[#1769FF] shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              )}
+            >
+              <Users size={13} />
+              <span>Groups</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+          {loading ? (
+            <div className="p-4 space-y-3 animate-pulse">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-slate-200 dark:bg-slate-800" />
+                  <div className="flex-1 space-y-1.5">
+                    <div className="h-3.5 w-24 bg-slate-200 dark:bg-slate-800 rounded" />
+                    <div className="h-3 w-36 bg-slate-100 dark:bg-slate-900 rounded" />
+                  </div>
                 </div>
-                <p className="text-gray-500 text-sm truncate">@{conv.user.username}</p>
-                {conv.lastMessage && (
-                  <p className="text-gray-600 text-sm truncate mt-1">{conv.lastMessage.content}</p>
-                )}
-              </div>
+              ))}
             </div>
-          ))}
+          ) : tab === 'direct' ? (
+            directList.length === 0 ? (
+              <p className="p-6 text-xs text-slate-500 text-center">No contacts available yet.</p>
+            ) : (
+              directList.map((conv) => (
+                <button
+                  key={conv.user.id}
+                  type="button"
+                  onClick={() => openDirectChat(conv.user)}
+                  className={clsx(
+                    'w-full p-3.5 flex items-center gap-3 text-left transition-colors cursor-pointer',
+                    activeDirect?.id === conv.user.id
+                      ? 'bg-blue-50/70 dark:bg-blue-950/40'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-900'
+                  )}
+                >
+                  <img
+                    src={safeAvatarSrc(conv.user.avatar, conv.user.name)}
+                    className="w-10 h-10 rounded-full object-cover shrink-0 bg-slate-200 dark:bg-slate-800"
+                    alt={conv.user.name}
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex justify-between items-baseline gap-1">
+                      <span className="font-bold text-sm text-[#0A192F] dark:text-white truncate">
+                        {conv.user.name}
+                      </span>
+                      {conv.lastMessage && (
+                        <span className="text-[11px] text-slate-400 shrink-0 tabular-nums">
+                          {formatDistanceToNow(new Date(conv.lastMessage.createdAt), { addSuffix: false })}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {conv.lastMessage ? conv.lastMessage.content : `@${conv.user.username}`}
+                    </p>
+                  </div>
+                </button>
+              ))
+            )
+          ) : (
+            groups.map((room) => (
+              <button
+                key={room.roomId}
+                type="button"
+                onClick={() => openGroupRoom(room)}
+                className={clsx(
+                  'w-full p-3.5 flex items-start gap-3 text-left transition-colors cursor-pointer',
+                  activeGroup?.roomId === room.roomId
+                    ? 'bg-blue-50/70 dark:bg-blue-950/40'
+                    : 'hover:bg-slate-50 dark:hover:bg-slate-900'
+                )}
+              >
+                <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-[#1769FF] flex items-center justify-center shrink-0">
+                  <Hash size={18} />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-bold text-sm text-[#0A192F] dark:text-white truncate">{room.name}</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5">
+                    {room.description}
+                  </p>
+                </div>
+              </button>
+            ))
+          )}
         </div>
       </div>
 
-      {/* Chat Area */}
-      <div className={`flex-1 flex flex-col h-screen md:h-auto ${!activeChat ? 'hidden md:flex' : 'flex'} bg-white absolute md:relative top-0 left-0 w-full z-20`}>
-        {activeChat ? (
+      {/* Active Chat Panel */}
+      <div
+        className={clsx(
+          'flex-1 flex flex-col h-full bg-white dark:bg-slate-950',
+          !hasActiveThread ? 'hidden md:flex' : 'flex'
+        )}
+      >
+        {hasActiveThread ? (
           <>
-            <div className="sticky top-0 z-10 bg-white/90 backdrop-blur-md border-b border-gray-100 p-3 flex items-center gap-3">
-              <button 
-                onClick={() => setActiveChat(null)}
-                className="md:hidden p-2 hover:bg-gray-100 rounded-full text-gray-600"
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveDirect(null);
+                  setActiveGroup(null);
+                }}
+                aria-label="Back to conversations"
+                className="md:hidden p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full text-slate-600 dark:text-slate-300 cursor-pointer"
               >
-                <ArrowLeft size={20} />
+                <ArrowLeft size={19} />
               </button>
-              <img src={activeChat.avatar} className="w-10 h-10 rounded-full object-cover" alt="avatar" />
-              <div>
-                <h2 className="font-bold text-[#0A192F]">{activeChat.name}</h2>
-                <p className="text-xs text-gray-500">@{activeChat.username}</p>
-              </div>
-            </div>
-            
-            <div className="flex-1 p-4 overflow-y-auto flex flex-col gap-3">
-              {messages.map((msg) => {
-                const isMine = msg.senderId === user?.id;
-                return (
-                  <div key={msg.id} className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>
-                    <div className={`max-w-[75%] px-4 py-2.5 rounded-2xl ${
-                      isMine 
-                        ? 'bg-[#1769FF] text-white rounded-br-sm' 
-                        : 'bg-gray-100 text-gray-900 rounded-bl-sm'
-                    }`}>
-                      <p className="text-[15px] leading-relaxed">{msg.content}</p>
-                    </div>
+
+              {activeDirect ? (
+                <>
+                  <img
+                    src={safeAvatarSrc(activeDirect.avatar, activeDirect.name)}
+                    className="w-9 h-9 rounded-full object-cover"
+                    alt={activeDirect.name}
+                  />
+                  <div>
+                    <h2 className="font-bold text-sm text-[#0A192F] dark:text-white">{activeDirect.name}</h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">@{activeDirect.username}</p>
                   </div>
-                );
-              })}
+                </>
+              ) : (
+                <>
+                  <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-[#1769FF] flex items-center justify-center">
+                    <Users size={18} />
+                  </div>
+                  <div>
+                    <h2 className="font-bold text-sm text-[#0A192F] dark:text-white">{activeGroup?.name}</h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Community group room</p>
+                  </div>
+                </>
+              )}
             </div>
-            
-            <div className="p-3 border-t border-gray-100 bg-white sticky bottom-16 md:bottom-0">
+
+            <div className="flex-1 p-4 overflow-y-auto flex flex-col gap-3">
+              {messages.length === 0 ? (
+                <div className="m-auto text-center text-slate-400 text-xs py-8">
+                  No messages yet. Say hello to start the conversation!
+                </div>
+              ) : (
+                messages.map((msg) => {
+                  const isMine = msg.senderId === user?.id;
+                  return (
+                    <div key={msg.id} className={clsx('flex flex-col', isMine ? 'items-end' : 'items-start')}>
+                      {!isMine && activeGroup && msg.sender && (
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5 px-1">
+                          {msg.sender.name}
+                        </span>
+                      )}
+                      <div
+                        className={clsx(
+                          'max-w-[78%] px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed',
+                          isMine
+                            ? 'bg-[#1769FF] text-white rounded-br-sm'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-sm'
+                        )}
+                      >
+                        <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                      </div>
+                      <span className="text-[10px] text-slate-400 mt-1 px-1 tabular-nums">
+                        {formatDistanceToNow(new Date(msg.createdAt), { addSuffix: true })}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+              <div ref={bottomRef} />
+            </div>
+
+            <div className="p-3 border-t border-slate-200 dark:border-slate-800 shrink-0">
               <form onSubmit={handleSend} className="flex gap-2">
                 <input
                   type="text"
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
-                  placeholder="Start a new message"
-                  className="flex-1 bg-gray-100 border-none rounded-full px-5 py-3 text-[15px] focus:outline-none focus:ring-2 focus:ring-[#1769FF]/50"
+                  placeholder={activeGroup ? `Message #${activeGroup.name}` : `Message ${activeDirect?.name}`}
+                  className="flex-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-full px-4 py-2.5 text-sm text-slate-900 dark:text-white focus:border-[#1769FF] focus:outline-none"
                 />
                 <button
                   type="submit"
-                  disabled={!input.trim()}
-                  className="p-3 bg-[#1769FF] text-white rounded-full hover:bg-blue-600 disabled:opacity-50 transition-colors"
+                  disabled={!input.trim() || sending}
+                  aria-label="Send message"
+                  className="p-2.5 bg-[#1769FF] text-white rounded-full hover:bg-blue-600 disabled:opacity-50 transition-colors cursor-pointer"
                 >
-                  <Send size={20} />
+                  <Send size={18} />
                 </button>
               </form>
             </div>
           </>
         ) : (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-gray-500 hidden md:flex">
-            <h2 className="text-2xl font-bold text-[#0A192F] mb-2">Select a message</h2>
-            <p className="max-w-xs">Choose from your existing conversations, start a new one, or just keep swimming.</p>
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-[#1769FF] flex items-center justify-center mb-3">
+              <MessageSquare size={22} />
+            </div>
+            <h2 className="text-lg font-bold text-[#0A192F] dark:text-white mb-1">Select a conversation</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs">
+              Chat 1-on-1 in Direct messages or join a real-time community room under Groups.
+            </p>
           </div>
         )}
       </div>
     </div>
   );
 }
-
-// Just add this import to avoid error in the code block
-import { ArrowLeft } from 'lucide-react';

@@ -9,7 +9,8 @@ import Profile from './pages/Profile';
 import Notifications from './pages/Notifications';
 import Messages from './pages/Messages';
 import Auth from './pages/Auth';
-
+import AdminPanel from './pages/AdminPanel';
+import Policies from './pages/Policies';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
 
 function ScrollToTop() {
@@ -22,6 +23,16 @@ function ScrollToTop() {
 
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
   const user = useAuthStore((state) => state.user);
+  const authReady = useAuthStore((state) => state.authReady);
+
+  if (!authReady && !user) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+        <div className="w-8 h-8 border-2 border-[#1769FF] border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
   if (!user) return <Navigate to="/auth" replace />;
   return <>{children}</>;
 };
@@ -34,9 +45,16 @@ export default function App() {
       <ScrollToTop />
       <Routes>
         <Route path="/auth" element={<Auth />} />
-        
-        {/* Protected App Routes */}
-        <Route path="/" element={<ProtectedRoute><Layout /></ProtectedRoute>}>
+        <Route path="/policies" element={<Policies />} />
+
+        <Route
+          path="/"
+          element={
+            <ProtectedRoute>
+              <Layout />
+            </ProtectedRoute>
+          }
+        >
           <Route index element={<Feed />} />
           <Route path="search" element={<Search />} />
           <Route path="bookmarks" element={<Bookmarks />} />
@@ -44,7 +62,10 @@ export default function App() {
           <Route path="profile/:id" element={<Profile />} />
           <Route path="notifications" element={<Notifications />} />
           <Route path="messages" element={<Messages />} />
+          <Route path="admin" element={<AdminPanel />} />
         </Route>
+
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
   );

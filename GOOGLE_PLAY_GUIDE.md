@@ -1,106 +1,44 @@
-# Google Play Console Android App Bundle (.aab) Guide for BellBird
+# Google Play Console App Bundle (.aab) Guide — BellBird
 
-This guide solves the two Google Play Console errors and shows how to generate and upload your **Android App Bundle (`.aab`)**:
-
----
-
-## 1. Resolution of the Google Play Console Errors
-
-### Issue A: Package Name Mismatch (`com.bellbird.myapp`)
-> **Google Play Error**: *"Your APK or Android App Bundle needs to have the package name com.bellbird.myapp"*
-
-**Fixed**: The package name is now set to **`com.bellbird.myapp`** across all files:
-- `public/manifest.json` (`id: "com.bellbird.myapp"`)
-- `public/.well-known/assetlinks.json` (`package_name: "com.bellbird.myapp"`)
-- `twa-manifest.json` (`packageId: "com.bellbird.myapp"`)
-- `android/app/build.gradle` (`applicationId "com.bellbird.myapp"`)
+**No GitHub secrets or manual signing setup are required.** The project includes a ready-to-use release keystore (`android/bellbird-release.keystore`) and upload certificate (`android/upload_certificate.pem`), and builds a signed Target API 35 `.aab` automatically.
 
 ---
 
-### Issue B: Signing Key Mismatch (SHA-1 Error)
-> **Google Play Error**: *"Your Android App Bundle is signed with the wrong key... expected fingerprint SHA1: 58:2D:47:D1:CB:08:F5:7C:32:AA:42:BD:C1:E3:2C:3A:7A:37:48:AC but the certificate used ... has fingerprint: SHA1: 70:C0:97:..."*
+## 1. Build & Download `BellBird-release.aab` (No Secrets Needed)
 
-This occurs because Google Play already registered an upload certificate fingerprint (`58:2D:47:D1...`) when you first created the app or uploaded an initial bundle. Google Play rejects any bundle signed with a different key.
+### Option A: GitHub Actions (1 Click, Zero Setup)
+1. Push your code to GitHub.
+2. Open the **Actions** tab in your repository.
+3. Click **Build Android App Bundle (.aab)** → **Run workflow** → green **Run workflow** button (leave all fields at their defaults).
+4. When finished (~2 minutes), scroll to **Artifacts** and download **`BellBird-release-aab`**.
+5. Unzip it to get:
+   - **`BellBird-release.aab`** — upload this file to Google Play Console
+   - **`android/upload_certificate.pem`** — only needed if Play Console asks to reset your upload key
 
-#### How to fix the signing key mismatch (Choose Option 1 or Option 2):
-
-#### Option 1: Reset Your Upload Key in Google Play Console (Recommended if key was lost or random)
-Google Play provides a 1-minute self-service form to update your upload key to our new persistent key:
-1. Open the **[Google Play Console](https://play.google.com/console)**.
-2. Select your app **BellBird** (`com.bellbird.myapp`).
-3. In the left navigation menu, go to **Setup** → **App integrity** (or **App signing**).
-4. Under the **Upload key certificate** section, click **Request upload key reset** (or click the support link: *"If you lost your upload key, you can contact our support team"*).
-5. When asked for a reason, select: **"I lost my upload key"** or **"Upload key mismatch"**.
-6. When prompted to attach a new upload certificate:
-   - Upload the file **`android/upload_certificate.pem`** (included in this repository and inside the GitHub Actions zip download).
-7. Submit the request. Google will reset your upload certificate to match `android/upload_certificate.pem`.
-8. Once updated, upload the generated `BellBird-release.aab` and it will succeed without any signing error!
-
-#### Option 2: Use Your Existing Keystore (If you saved your original keystore file)
-If you have the original keystore file that produced the `58:2D:47:D1...` fingerprint:
-1. Base64-encode your keystore file:
-   - On Linux/macOS:
-     ```bash
-     base64 -w 0 your-original-keystore.keystore > keystore_base64.txt
-     ```
-   - On Windows (PowerShell):
-     ```powershell
-     [Convert]::ToBase64String([IO.File]::ReadAllBytes("your-original-keystore.keystore")) | Out-File keystore_base64.txt
-     ```
-2. In your GitHub repository:
-   - Go to **Settings** → **Secrets and variables** → **Actions** → **New repository secret**.
-   - Name: `ORIGINAL_KEYSTORE_BASE64`
-   - Value: Paste the text from `keystore_base64.txt`.
-3. Re-run the GitHub Actions workflow. The workflow will use your exact original keystore to sign the `.aab`, perfectly matching `58:2D:47:D1...`.
+### Option B: PWABuilder (Browser-Only, No GitHub Needed)
+1. Go to **[pwabuilder.com](https://www.pwabuilder.com)**.
+2. Enter your live app URL: `https://ais-pre-vscdkehkqshnmwpqrnadce-394318060282.asia-east1.run.app`.
+3. Click **Package for Stores** → **Android** → set Package ID to `com.bellbird.myapp` and Version Code to `2` → download the `.aab`.
 
 ---
 
-## 2. Generating Your `.aab` File via GitHub Actions (Zero Local Setup)
+## 2. Upload to Google Play Console
 
-Your repository includes a ready-to-use GitHub Actions workflow (`.github/workflows/android-bundle.yml`):
+1. Open **[Google Play Console](https://play.google.com/console)** → select **BellBird** (`com.bellbird.myapp`).
+2. Go to **Test and release** → **Testing** → **Internal testing** (or **Production**).
+3. Click **Create new release** and upload **`BellBird-release.aab`**.
+4. Click **Save** → **Review release** → **Start rollout**.
 
-1. **Commit and push** the updated files to GitHub:
-   ```bash
-   git add .
-   git commit -m "fix: set package name to com.bellbird.myapp and configure release keystore"
-   git push origin main
-   ```
-2. In your GitHub repository:
-   - Click the **Actions** tab.
-   - Click **Build Android App Bundle (.aab)** in the left sidebar.
-   - Click **Run workflow**.
-   - (Optional) Enter your live production URL (e.g. `https://yourdomain.com`).
-   - Click the green **Run workflow** button.
-3. Once the build finishes (~1–2 minutes):
-   - Click the completed run.
-   - Under **Artifacts** at the bottom, download **`BellBird-release-aab`**.
-   - Inside the zip is:
-     - **`BellBird-release.aab`** (Upload this to Google Play Console!)
-     - **`android/bellbird-release.keystore`** (The permanent release keystore)
-     - **`android/upload_certificate.pem`** (Certificate to submit to Google if resetting upload key)
+### If Play Console Says "Your Android App Bundle is signed with the wrong key"
+You do **not** need your old secret or old keystore:
+1. In Google Play Console, go to **Test and release** → **Setup** → **App signing**.
+2. Under **Upload key certificate**, click **Request upload key reset**.
+3. Upload **`android/upload_certificate.pem`** (also downloadable directly from `/api/play-bundle/upload-certificate.pem`).
+4. Once Google approves the reset, re-upload **`BellBird-release.aab`**.
 
 ---
 
-## 3. Alternative Method: Local Build via Android Studio
-
-If you prefer building locally on your machine:
-1. Open **Android Studio** → **Open an existing project** → select the `android/` directory.
-2. Let Gradle sync.
-3. From the menu, select **Build** → **Generate Signed Bundle / APK...** → **Android App Bundle**.
-4. In the Keystore path:
-   - Point to `android/bellbird-release.keystore` (or your existing key)
-   - Password: `bellbird123`
-   - Alias: `bellbird`
-   - Key password: `bellbird123`
-5. Select **release** variant and click **Finish**.
-6. The bundle is created at `android/app/release/app-release.aab`.
-
----
-
-## 4. Google Play Console Upload Checklist
-
-1. In **Google Play Console**, go to **Testing** → **Internal testing** (or **Closed testing** / **Production**).
-2. Click **Create new release**.
-3. Drag and drop **`BellBird-release.aab`**.
-4. Set Release name: `1.0.0 (1)`.
-5. Click **Save** → **Review release** → **Start rollout**.
+## 3. Included Keystore Fingerprints
+- **Package ID**: `com.bellbird.myapp`
+- **SHA-1**: `47:66:11:D5:69:58:7F:F3:F7:E0:47:12:4B:EC:E6:77:2E:36:AC:25`
+- **SHA-256**: `2B:13:6C:5A:11:C4:1B:99:83:6C:BD:6C:51:9C:59:D0:D9:0C:8A:66:81:26:E2:B6:6B:7A:3D:4D:6F:84:C6:E9`

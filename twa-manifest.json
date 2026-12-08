@@ -1,6 +1,6 @@
 {
   "packageId": "com.bellbird.myapp",
-  "host": "bellbird.app",
+  "host": "ais-pre-vscdkehkqshnmwpqrnadce-394318060282.asia-east1.run.app",
   "name": "BellBird - Social Network",
   "launcherName": "BellBird",
   "display": "standalone",
@@ -13,29 +13,29 @@
   "backgroundColor": "#0A192F",
   "enableNotifications": true,
   "startUrl": "/",
-  "iconUrl": "public/icons/icon-512.png",
-  "maskableIconUrl": "public/icons/icon-maskable-512.png",
-  "appVersionName": "1.0.0",
-  "appVersionCode": 1,
+  "iconUrl": "https://ais-pre-vscdkehkqshnmwpqrnadce-394318060282.asia-east1.run.app/icons/icon-512.png",
+  "maskableIconUrl": "https://ais-pre-vscdkehkqshnmwpqrnadce-394318060282.asia-east1.run.app/icons/icon-maskable-512.png",
+  "appVersionName": "1.0.1",
+  "appVersionCode": 2,
   "shortcuts": [
     {
       "name": "Feed",
       "shortName": "Feed",
       "url": "/",
-      "chosenIconUrl": "public/icons/icon-192.png"
+      "chosenIconUrl": "https://ais-pre-vscdkehkqshnmwpqrnadce-394318060282.asia-east1.run.app/icons/icon-192.png"
     },
     {
       "name": "Search",
       "shortName": "Search",
       "url": "/search",
-      "chosenIconUrl": "public/icons/icon-192.png"
+      "chosenIconUrl": "https://ais-pre-vscdkehkqshnmwpqrnadce-394318060282.asia-east1.run.app/icons/icon-192.png"
     }
   ],
-  "webManifestUrl": "/manifest.json",
+  "webManifestUrl": "https://ais-pre-vscdkehkqshnmwpqrnadce-394318060282.asia-east1.run.app/manifest.json",
   "fallbackType": "customtabs",
   "features": {
     "locationDelegation": {
-      "enabled": true
+      "enabled": false
     },
     "playBilling": {
       "enabled": false
@@ -47,7 +47,7 @@
   "enableSiteSettingsShortcut": true,
   "isChromeOSOnly": false,
   "isMetaQuest": false,
-  "fullScopeUrl": "https://bellbird.app/",
+  "fullScopeUrl": "https://ais-pre-vscdkehkqshnmwpqrnadce-394318060282.asia-east1.run.app/",
   "signing": {
     "file": "./android/bellbird-release.keystore",
     "alias": "bellbird"

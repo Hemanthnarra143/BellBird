@@ -2,23 +2,35 @@ plugins {
     id 'com.android.application'
 }
 
+def appHost = project.hasProperty('APP_HOST')
+        ? project.property('APP_HOST').toString().replaceFirst('^https?://', '').replaceFirst('/.*$', '')
+        : 'ais-pre-vscdkehkqshnmwpqrnadce-394318060282.asia-east1.run.app'
+
+def appVersionCode = project.hasProperty('APP_VERSION_CODE')
+        ? project.property('APP_VERSION_CODE').toString().toInteger()
+        : 2
+
+def appVersionName = project.hasProperty('APP_VERSION_NAME')
+        ? project.property('APP_VERSION_NAME').toString()
+        : '1.0.1'
+
 android {
     namespace 'com.bellbird.myapp'
-    compileSdk 34
+    compileSdk 35
 
     defaultConfig {
         applicationId "com.bellbird.myapp"
-        minSdk 21
-        targetSdk 34
-        versionCode 1
-        versionName "1.0.0"
+        minSdk 23
+        targetSdk 35
+        versionCode appVersionCode
+        versionName appVersionName
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders = [
-            hostName: "bellbird.app",
-            defaultUrl: "https://bellbird.app",
+            hostName: appHost,
+            defaultUrl: "https://${appHost}/",
             launcherName: "BellBird",
-            assetStatements: '[{ "relation": ["delegate_permission/common.handle_all_urls"], "target": {"namespace": "android_app", "package_name": "com.bellbird.myapp", "sha256_cert_fingerprints": ["00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00"]}}]'
+            assetStatements: "[{ \"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": {\"namespace\": \"web\", \"site\": \"https://${appHost}\"}}]"
         ]
     }
 
@@ -29,6 +41,11 @@ android {
                 storePassword RELEASE_STORE_PASSWORD
                 keyAlias RELEASE_KEY_ALIAS
                 keyPassword RELEASE_KEY_PASSWORD
+            } else if (System.getenv('RELEASE_STORE_FILE')) {
+                storeFile file(System.getenv('RELEASE_STORE_FILE'))
+                storePassword System.getenv('RELEASE_STORE_PASSWORD') ?: 'bellbird123'
+                keyAlias System.getenv('RELEASE_KEY_ALIAS') ?: 'bellbird'
+                keyPassword System.getenv('RELEASE_KEY_PASSWORD') ?: 'bellbird123'
             } else if (file('../bellbird-release.keystore').exists()) {
                 storeFile file('../bellbird-release.keystore')
                 storePassword 'bellbird123'
@@ -54,8 +71,8 @@ android {
 }
 
 dependencies {
-    implementation 'androidx.appcompat:appcompat:1.6.1'
-    implementation 'com.google.android.material:material:1.11.0'
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.android.material:material:1.12.0'
     // Official Android Browser Helper for Trusted Web Activity (TWA)
-    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.6.2'
 }

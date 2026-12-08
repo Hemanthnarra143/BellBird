@@ -1,8 +1,10 @@
 import React, { useEffect, useState, useTransition } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { Search as SearchIcon, X, TrendingUp, Sparkles, UserPlus, Check, Image as ImageIcon, Flame } from 'lucide-react';
+import { Search as SearchIcon, X, TrendingUp, Sparkles, UserPlus, Check, Flame } from 'lucide-react';
 import PostCard, { Post } from '../components/PostCard';
 import TranslationHeaderWidget from '../components/TranslationHeaderWidget';
+import { apiFetch } from '../lib/api';
+import { safeAvatarSrc } from '../utils/avatarFallback';
 import clsx from 'clsx';
 
 interface UserItem {
@@ -40,15 +42,14 @@ export default function Search() {
   const [recentSearches, setRecentSearches] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem('bellbird_recent_searches');
-      return saved ? JSON.parse(saved) : ['#bellbird', 'photography', 'React'];
+      return saved ? JSON.parse(saved) : ['#bellbird', '#technology', 'design'];
     } catch {
-      return ['#bellbird', 'photography'];
+      return ['#bellbird', '#technology'];
     }
   });
 
   const [, startTransition] = useTransition();
 
-  // Sync with URL query params when they change externally (e.g. clicking a hashtag)
   useEffect(() => {
     const q = searchParams.get('q') || '';
     const tab = (searchParams.get('tab') as TabType) || 'top';
@@ -57,11 +58,12 @@ export default function Search() {
     executeSearch(q, tab);
   }, [searchParams]);
 
-  // Initial load of trends and users
   useEffect(() => {
-    fetch('/api/trends')
+    apiFetch('/api/trending')
       .then((res) => res.json())
-      .then((data) => setTrends(data))
+      .then((data) => {
+        if (Array.isArray(data)) setTrends(data);
+      })
       .catch(() => {});
   }, []);
 
@@ -98,11 +100,13 @@ export default function Search() {
     setLoading(true);
     try {
       const encoded = encodeURIComponent(searchTerm.trim());
-      const res = await fetch(`/api/search?q=${encoded}&tab=${tab}`);
-      const data = await res.json();
-      setPosts(data.posts || []);
-      setUsers(data.users || []);
-      if (data.trends) setTrends(data.trends);
+      const res = await apiFetch(`/api/search?q=${encoded}&tab=${tab}`);
+      if (res.ok) {
+        const data = await res.json();
+        setPosts(data.posts || []);
+        setUsers(data.users || []);
+        if (Array.isArray(data.trends)) setTrends(data.trends);
+      }
     } catch (err) {
       console.error('Search failed:', err);
     } finally {
@@ -142,62 +146,62 @@ export default function Search() {
   };
 
   const handleLike = async (postId: string) => {
-    try {
-      const res = await fetch(`/api/posts/${postId}/like`, { method: 'POST' });
+    const res = await apiFetch(`/api/posts/${postId}/like`, { method: 'POST' });
+    if (res.ok) {
       const updatedPost = await res.json();
       setPosts((prev) => prev.map((p) => (p.id === postId ? updatedPost : p)));
-    } catch (err) {
-      console.error('Like error:', err);
+    }
+  };
+
+  const handleRepost = async (postId: string) => {
+    const res = await apiFetch(`/api/posts/${postId}/repost`, { method: 'POST' });
+    if (res.ok) {
+      const updatedPost = await res.json();
+      setPosts((prev) => prev.map((p) => (p.id === postId ? updatedPost : p)));
     }
   };
 
   const handleFollowToggle = async (userId: string) => {
-    try {
-      const res = await fetch(`/api/users/${userId}/follow`, { method: 'POST' });
+    const res = await apiFetch(`/api/users/${userId}/follow`, { method: 'POST' });
+    if (res.ok) {
       const updatedUser = await res.json();
       setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, ...updatedUser } : u)));
-    } catch (err) {
-      console.error('Follow error:', err);
     }
   };
 
   const hasQuery = query.trim().length > 0;
 
   return (
-    <div className="w-full bg-white pb-24 min-h-screen">
-      {/* Search Header Bar (Sticky Top) */}
-      <div className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-gray-100 px-4 py-3">
+    <div className="w-full bg-white dark:bg-slate-950 pb-24 min-h-screen transition-colors">
+      {/* Sticky Search Header */}
+      <div className="sticky top-0 z-20 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 py-3">
         <div className="flex items-center gap-2">
           <form onSubmit={handleSearchSubmit} className="relative flex-1 flex items-center">
-            <div className="absolute left-3.5 text-gray-400 pointer-events-none flex items-center justify-center">
-              <SearchIcon size={18} />
-            </div>
+            <SearchIcon size={17} className="absolute left-3.5 text-slate-400 pointer-events-none" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search BellBird (posts, #hashtags, @people)..."
-              aria-label="Search all content"
-              className="w-full pl-10 pr-10 py-2.5 bg-gray-100 hover:bg-gray-100/80 focus:bg-white border border-transparent focus:border-[#1769FF] rounded-full text-[15px] text-gray-900 placeholder:text-gray-500 focus:outline-none focus:ring-4 focus:ring-blue-500/10 transition-all"
+              placeholder="Search posts, #hashtags, or @people..."
+              aria-label="Search BellBird"
+              className="w-full pl-10 pr-10 py-2.5 bg-slate-100 dark:bg-slate-900 focus:bg-white dark:focus:bg-slate-900 border border-transparent focus:border-[#1769FF] rounded-full text-sm text-slate-900 dark:text-white placeholder:text-slate-500 focus:outline-none transition-all"
             />
             {hasQuery && (
               <button
                 type="button"
                 onClick={handleClearQuery}
-                aria-label="Clear search input"
-                className="absolute right-3 p-1 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-200 transition-colors"
+                aria-label="Clear search"
+                className="absolute right-3 p-1 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
               >
                 <X size={16} />
               </button>
             )}
           </form>
-
           <TranslationHeaderWidget />
         </div>
 
-        {/* Tabbed Navigation Filters (Twitter-style: Top, Latest, People, Media) */}
         {hasQuery && (
-          <div className="flex border-t border-gray-100 mt-2.5 pt-1">
+          <div className="flex border-t border-slate-100 dark:border-slate-800 mt-2.5 pt-1">
             {(
               [
                 { id: 'top', label: 'Top' },
@@ -211,15 +215,15 @@ export default function Search() {
                 type="button"
                 onClick={() => handleTabChange(tab.id)}
                 className={clsx(
-                  'flex-1 py-2.5 text-center text-sm font-semibold relative transition-colors',
+                  'flex-1 py-2 text-center text-xs sm:text-sm font-semibold relative transition-colors cursor-pointer',
                   activeTab === tab.id
-                    ? 'text-[#0A192F] font-bold'
-                    : 'text-gray-500 hover:text-gray-800 hover:bg-gray-50/80 rounded-lg'
+                    ? 'text-[#0A192F] dark:text-white font-bold'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                 )}
               >
                 {tab.label}
                 {activeTab === tab.id && (
-                  <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-12 h-1 bg-[#1769FF] rounded-full" />
+                  <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-10 h-0.5 bg-[#1769FF] rounded-full" />
                 )}
               </button>
             ))}
@@ -227,46 +231,38 @@ export default function Search() {
         )}
       </div>
 
-      {/* Content Area */}
       {loading ? (
-        <div className="flex flex-col items-center justify-center p-16">
-          <div className="w-9 h-9 border-3 border-[#1769FF] border-t-transparent rounded-full animate-spin mb-3" />
-          <p className="text-sm text-gray-500">Searching all content across BellBird...</p>
+        <div className="p-8 space-y-4 animate-pulse">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="h-16 bg-slate-100 dark:bg-slate-900 rounded-xl" />
+          ))}
         </div>
       ) : hasQuery ? (
-        /* Search Results View */
         <div>
-          {/* People Tab or Top Tab Account Matches */}
           {(activeTab === 'people' || (activeTab === 'top' && users.length > 0)) && (
-            <div className="border-b border-gray-100 divide-y divide-gray-100">
+            <div className="border-b border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800/80">
               {activeTab === 'top' && (
-                <div className="px-4 py-2.5 bg-gray-50/70 border-b border-gray-100 text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                <div className="px-4 py-2 bg-slate-50 dark:bg-slate-900/60 text-xs font-semibold text-slate-500 uppercase tracking-wider">
                   People
                 </div>
               )}
               {users.map((u) => (
-                <div key={u.id} className="p-4 flex items-center justify-between hover:bg-gray-50/50 transition-colors">
+                <div
+                  key={u.id}
+                  className="p-4 flex items-center justify-between hover:bg-slate-50/70 dark:hover:bg-slate-900/40 transition-colors"
+                >
                   <Link to={`/profile/${u.id}`} className="flex items-center gap-3 min-w-0 flex-1 pr-3 group">
                     <img
-                      src={u.avatar}
+                      src={safeAvatarSrc(u.avatar, u.name)}
                       alt={u.name}
-                      referrerPolicy="no-referrer"
-                      onError={(e) => {
-                        e.currentTarget.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(u.name)}&background=1769FF&color=fff`;
-                      }}
-                      className="w-12 h-12 rounded-full object-cover ring-2 ring-transparent group-hover:ring-blue-100 transition-all flex-shrink-0"
+                      className="w-11 h-11 rounded-full object-cover shrink-0 bg-slate-200 dark:bg-slate-800"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 truncate">
-                        <span className="font-bold text-[#0A192F] group-hover:underline text-[15px] truncate">
-                          {u.name}
-                        </span>
-                      </div>
-                      <p className="text-xs text-gray-500 truncate">@{u.username}</p>
-                      <p className="text-xs text-gray-600 line-clamp-1 mt-0.5">{u.bio}</p>
-                      <p className="text-[11px] text-gray-400 mt-1">
-                        <span className="font-semibold text-gray-700">{u.followers}</span> followers
-                      </p>
+                      <span className="font-bold text-[#0A192F] dark:text-white group-hover:underline text-sm block truncate">
+                        {u.name}
+                      </span>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">@{u.username}</p>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-1 mt-0.5">{u.bio}</p>
                     </div>
                   </Link>
 
@@ -274,19 +270,19 @@ export default function Search() {
                     type="button"
                     onClick={() => handleFollowToggle(u.id)}
                     className={clsx(
-                      'px-4 py-1.5 rounded-full text-xs font-bold transition-all min-h-[36px] min-w-[80px] flex items-center justify-center gap-1 shrink-0',
+                      'px-4 py-1.5 rounded-full text-xs font-bold transition-all min-h-[36px] flex items-center justify-center gap-1 shrink-0 cursor-pointer',
                       u.isFollowing
-                        ? 'border border-gray-300 text-gray-700 hover:border-red-300 hover:text-red-600 hover:bg-red-50'
-                        : 'bg-[#0A192F] hover:bg-[#1769FF] text-white shadow-sm'
+                        ? 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-red-400 hover:text-red-500'
+                        : 'bg-[#0A192F] dark:bg-[#1769FF] hover:bg-[#1769FF] text-white'
                     )}
                   >
                     {u.isFollowing ? (
                       <>
-                        <Check size={14} /> Following
+                        <Check size={13} /> Following
                       </>
                     ) : (
                       <>
-                        <UserPlus size={14} /> Follow
+                        <UserPlus size={13} /> Follow
                       </>
                     )}
                   </button>
@@ -295,75 +291,53 @@ export default function Search() {
             </div>
           )}
 
-          {/* Posts View (Top, Latest, Media) */}
           {activeTab !== 'people' && (
             <div>
-              {activeTab === 'top' && users.length > 0 && posts.length > 0 && (
-                <div className="px-4 py-2.5 bg-gray-50/70 border-b border-gray-100 text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                  Chirps & Posts
-                </div>
-              )}
               {posts.length > 0 ? (
-                <div className="divide-y divide-gray-100">
-                  {posts.map((post) => (
-                    <PostCard key={post.id} post={post} onLike={handleLike} />
-                  ))}
-                </div>
+                posts.map((post) => (
+                  <PostCard
+                    key={post.id}
+                    post={post}
+                    onLike={handleLike}
+                    onRepost={handleRepost}
+                    onDelete={(id) => setPosts((prev) => prev.filter((p) => p.id !== id))}
+                  />
+                ))
               ) : (
-                /* No posts found in active tab */
                 users.length === 0 && (
-                  <div className="p-12 text-center text-gray-500">
-                    <div className="w-14 h-14 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4 text-gray-400">
-                      <SearchIcon size={26} />
-                    </div>
-                    <h3 className="text-lg font-bold text-[#0A192F] mb-1">
+                  <div className="p-12 text-center">
+                    <SearchIcon size={30} className="mx-auto text-slate-300 dark:text-slate-700 mb-3" />
+                    <h3 className="text-base font-bold text-[#0A192F] dark:text-white mb-1">
                       No results for &ldquo;{query}&rdquo;
                     </h3>
-                    <p className="text-sm text-gray-500 max-w-sm mx-auto mb-6">
-                      Try searching for something else, checking for spelling errors, or browsing the trending topics below.
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mb-5">
+                      Try searching a different keyword, hashtag, or username.
                     </p>
                     <button
                       type="button"
                       onClick={handleClearQuery}
-                      className="px-5 py-2 rounded-full bg-[#1769FF] text-white text-sm font-semibold hover:bg-blue-600 transition-colors shadow-sm"
+                      className="px-5 py-2 rounded-full bg-[#1769FF] text-white text-xs font-bold cursor-pointer"
                     >
-                      Clear Search & Explore
+                      Clear search
                     </button>
                   </div>
                 )
               )}
             </div>
           )}
-
-          {/* If People tab had zero matches */}
-          {activeTab === 'people' && users.length === 0 && (
-            <div className="p-12 text-center text-gray-500">
-              <div className="w-14 h-14 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4 text-gray-400">
-                <SearchIcon size={26} />
-              </div>
-              <h3 className="text-lg font-bold text-[#0A192F] mb-1">
-                No accounts match &ldquo;{query}&rdquo;
-              </h3>
-              <p className="text-sm text-gray-500 max-w-sm mx-auto">
-                Try searching by full display name, username handle, or keywords from their bio.
-              </p>
-            </div>
-          )}
         </div>
       ) : (
-        /* Empty / Explore Default State (Twitter Explore Mode) */
-        <div className="divide-y divide-gray-100">
-          {/* Recent Searches Section */}
+        <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
           {recentSearches.length > 0 && (
             <div className="p-4">
               <div className="flex items-center justify-between mb-3">
-                <h2 className="text-base font-bold text-[#0A192F] flex items-center gap-1.5">
-                  <Sparkles size={16} className="text-[#1769FF]" /> Recent searches
+                <h2 className="text-sm font-bold text-[#0A192F] dark:text-white flex items-center gap-1.5">
+                  <Sparkles size={15} className="text-[#1769FF]" /> Recent searches
                 </h2>
                 <button
                   type="button"
                   onClick={clearAllRecent}
-                  className="text-xs text-[#1769FF] hover:underline font-semibold"
+                  className="text-xs text-[#1769FF] hover:underline font-semibold cursor-pointer"
                 >
                   Clear all
                 </button>
@@ -372,23 +346,20 @@ export default function Search() {
                 {recentSearches.map((term) => (
                   <div
                     key={term}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gray-100 hover:bg-gray-200/80 rounded-full text-xs font-medium text-gray-800 transition-colors cursor-pointer group"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 rounded-lg text-xs font-medium text-slate-800 dark:text-slate-200"
                   >
                     <button
                       type="button"
                       onClick={() => handleTrendClick(term)}
-                      className="text-left hover:text-[#1769FF]"
+                      className="hover:text-[#1769FF] cursor-pointer"
                     >
                       {term}
                     </button>
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeRecentSearch(term);
-                      }}
-                      aria-label={`Remove ${term} from recent searches`}
-                      className="text-gray-400 hover:text-gray-700 p-0.5 rounded-full"
+                      onClick={() => removeRecentSearch(term)}
+                      aria-label={`Remove ${term}`}
+                      className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                     >
                       <X size={12} />
                     </button>
@@ -398,11 +369,10 @@ export default function Search() {
             </div>
           )}
 
-          {/* Trends for you (Twitter Explore Hero) */}
           <div className="p-4">
             <div className="flex items-center gap-2 mb-3">
-              <Flame size={18} className="text-[#1769FF]" />
-              <h2 className="text-base font-bold text-[#0A192F]">Trends for you</h2>
+              <Flame size={17} className="text-[#1769FF]" />
+              <h2 className="text-sm font-bold text-[#0A192F] dark:text-white">Trending hashtags</h2>
             </div>
 
             <div className="space-y-1">
@@ -411,46 +381,18 @@ export default function Search() {
                   key={trend.id}
                   type="button"
                   onClick={() => handleTrendClick(trend.tag)}
-                  className="w-full text-left p-3 rounded-xl hover:bg-gray-50 transition-colors flex items-center justify-between group"
+                  className="w-full text-left p-3 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors flex items-center justify-between group cursor-pointer"
                 >
                   <div>
-                    <p className="text-xs text-gray-500 mb-0.5">{trend.category}</p>
-                    <p className="text-sm font-bold text-[#0A192F] group-hover:text-[#1769FF] transition-colors">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">{trend.category}</p>
+                    <p className="text-sm font-bold text-[#0A192F] dark:text-white group-hover:text-[#1769FF]">
                       {trend.name}
                     </p>
-                    <p className="text-xs text-gray-400 mt-0.5">
-                      {trend.chirpsCount.toLocaleString()} chirps
+                    <p className="text-xs text-slate-400 tabular-nums mt-0.5">
+                      {trend.chirpsCount} {trend.chirpsCount === 1 ? 'post' : 'posts'}
                     </p>
                   </div>
-                  <div className="text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity pr-2">
-                    <TrendingUp size={16} className="text-[#1769FF]" />
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Suggested Discover Categories */}
-          <div className="p-4 bg-gray-50/50">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-3">
-              Popular Topics on BellBird
-            </h3>
-            <div className="grid grid-cols-2 gap-2.5">
-              {[
-                { title: 'Tech & AI', tag: '#technology', count: '18.2K chirps' },
-                { title: 'Photography', tag: '#photography', count: '42.1K chirps' },
-                { title: 'Web Development', tag: '#webdev', count: '19.3K chirps' },
-                { title: 'Design Systems', tag: '#designsystems', count: '9.8K chirps' },
-              ].map((cat) => (
-                <button
-                  key={cat.tag}
-                  type="button"
-                  onClick={() => handleTrendClick(cat.tag)}
-                  className="p-3 bg-white border border-gray-200/80 rounded-xl text-left hover:border-[#1769FF] hover:shadow-sm transition-all"
-                >
-                  <p className="text-sm font-bold text-[#0A192F]">{cat.title}</p>
-                  <p className="text-xs text-[#1769FF] mt-0.5 font-medium">{cat.tag}</p>
-                  <p className="text-[11px] text-gray-400 mt-1">{cat.count}</p>
+                  <TrendingUp size={16} className="text-slate-400 group-hover:text-[#1769FF]" />
                 </button>
               ))}
             </div>

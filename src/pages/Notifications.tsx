@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { formatDistanceToNow } from 'date-fns';
 import { Heart, UserPlus, Bell, MessageCircle, Repeat2, AtSign, Quote, Check, X, Lock } from 'lucide-react';
 import { Link } from 'react-router-dom';

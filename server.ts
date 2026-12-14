@@ -66,6 +66,13 @@ import {
   getAdminOverview,
 } from './src/db/queries.ts';
 import {
+  resolveAppOrigin,
+  buildRobotsTxt,
+  buildSitemapXml,
+  resolveRouteSeo,
+  injectSeoIntoHtml,
+} from './src/seo/serverSeo.ts';
+import {
   optionalAuth,
   requireAuth,
   requireAdmin,
@@ -2952,13 +2959,57 @@ async function startServer() {
     return res.status(404).json({ error: 'Upload certificate not found' });
   });
 
-  // --- VITE MIDDLEWARE (DEV) / STATIC ASSETS (PROD) ---
+  // --- TECHNICAL SEO: DYNAMIC ROBOTS.TXT & XML SITEMAP ---
+  app.get('/robots.txt', (req, res) => {
+    const origin = resolveAppOrigin(req);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.status(200).send(buildRobotsTxt(origin));
+  });
+
+  app.get('/sitemap.xml', async (req, res) => {
+    try {
+      const origin = resolveAppOrigin(req);
+      const xml = await buildSitemapXml(origin);
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+      return res.status(200).send(xml);
+    } catch (err) {
+      console.error('[SEO] Sitemap error:', err);
+      return res.status(500).type('text/plain').send('Failed to generate sitemap');
+    }
+  });
+
+  // --- VITE MIDDLEWARE (DEV) / STATIC ASSETS (PROD) + SERVER-SIDE SEO INJECTION ---
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: 'spa',
+      appType: 'custom',
     });
     app.use(vite.middlewares);
+
+    app.use(async (req, res, next) => {
+      if ((req.method !== 'GET' && req.method !== 'HEAD') || req.path.startsWith('/api/') || req.path.includes('.')) {
+        return next();
+      }
+      try {
+        const templatePath = path.resolve(process.cwd(), 'index.html');
+        const rawTemplate = fs.readFileSync(templatePath, 'utf8');
+        const origin = resolveAppOrigin(req);
+        const seo = await resolveRouteSeo(req.path, origin);
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
+        const html = injectSeoIntoHtml(transformed, seo);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Link', `<${seo.canonicalUrl}>; rel="canonical"`);
+        if (seo.noIndex) {
+          res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        }
+        return res.status(200).send(html);
+      } catch (err) {
+        vite.ssrFixStacktrace(err as Error);
+        return next(err);
+      }
+    });
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
     const clientPath = path.resolve(distPath, 'client');
@@ -2966,13 +3017,36 @@ async function startServer() {
     const indexPath = fs.existsSync(path.join(staticRoot, 'index.html'))
       ? path.join(staticRoot, 'index.html')
       : path.join(distPath, 'index.html');
+    const cachedIndexHtml = fs.existsSync(indexPath) ? fs.readFileSync(indexPath, 'utf8') : null;
 
-    app.use(express.static(staticRoot, { dotfiles: 'allow' }));
-    app.use((_req, res) => {
-      if (fs.existsSync(indexPath)) {
-        res.sendFile(indexPath);
-      } else {
-        res.status(404).send('Not Found');
+    app.use(
+      '/assets',
+      express.static(path.join(staticRoot, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(express.static(staticRoot, { dotfiles: 'allow', index: false }));
+    app.use(async (req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        return next();
+      }
+      if (!cachedIndexHtml) {
+        return res.status(404).send('Not Found');
+      }
+      try {
+        const origin = resolveAppOrigin(req);
+        const seo = await resolveRouteSeo(req.path, origin);
+        const html = injectSeoIntoHtml(cachedIndexHtml, seo);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+        res.setHeader('Link', `<${seo.canonicalUrl}>; rel="canonical"`);
+        if (seo.noIndex) {
+          res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        }
+        return res.status(200).send(html);
+      } catch {
+        return res.status(200).type('html').send(cachedIndexHtml);
       }
     });
   }

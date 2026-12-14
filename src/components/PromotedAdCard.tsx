@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useAuthStore } from '../store/useStore';
+import { safeAvatarSrc } from '../utils/avatarFallback';
 
 export interface PromotedAd {
   id: string;
@@ -253,11 +254,11 @@ export default function PromotedAdCard({ ad, onDismiss }: PromotedAdCardProps) {
         {/* Advertiser Logo / Avatar */}
         <div className="flex-shrink-0">
           <img
-            src={ad.avatar}
+            src={safeAvatarSrc(ad.avatar, ad.advertiser)}
             alt={ad.advertiser}
             referrerPolicy="no-referrer"
             onError={(e) => {
-              e.currentTarget.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(ad.advertiser)}&background=1769FF&color=fff`;
+              e.currentTarget.src = safeAvatarSrc(null, ad.advertiser);
             }}
             className="w-10 h-10 sm:w-11 sm:h-11 rounded-full object-cover ring-2 ring-gray-100"
           />

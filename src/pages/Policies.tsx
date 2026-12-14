@@ -3,6 +3,7 @@ import { useSearchParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Shield, FileText, Scale, MessageSquareWarning, CheckCircle2 } from 'lucide-react';
 import { useAuthStore } from '../store/useStore';
 import { apiFetch } from '../lib/api';
+import { useSeo } from '../hooks/useSeo';
 import clsx from 'clsx';
 
 type PolicySection = 'guidelines' | 'privacy' | 'terms' | 'appeals';
@@ -27,6 +28,20 @@ export default function Policies() {
   const [appealReportId, setAppealReportId] = useState<string>('');
   const [appealNote, setAppealNote] = useState('');
   const [appealSent, setAppealSent] = useState(false);
+
+  useSeo({
+    title: 'Community Guidelines, Privacy & Terms – BellBird',
+    description:
+      'Review BellBird community guidelines, privacy protections, content moderation standards, and terms of service.',
+    canonicalPath: '/policies',
+    ogType: 'website',
+    jsonLd: {
+      '@context': 'https://schema.org',
+      '@type': 'WebPage',
+      name: 'BellBird Community Guidelines, Privacy & Terms',
+      url: `${window.location.origin}/policies`,
+    },
+  });
 
   useEffect(() => {
     const s = searchParams.get('section') as PolicySection;

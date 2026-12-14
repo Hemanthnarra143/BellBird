@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import {
   X,
   Globe,
@@ -13,7 +13,6 @@ import {
 import {
   useTranslationStore,
   SUPPORTED_LANGUAGES,
-  SupportedLanguage,
 } from '../store/useTranslationStore';
 import clsx from 'clsx';
 

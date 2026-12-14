@@ -2,7 +2,6 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   X,
   Camera,
-  Upload,
   Image as ImageIcon,
   Check,
   RefreshCw,
@@ -15,9 +14,8 @@ import {
   FolderOpen,
   HelpCircle,
   CheckCircle2,
-  Lock,
 } from 'lucide-react';
-import { compressImage, getCameraStream, stopCameraStream, hasCameraDevice } from '../utils/imageUtils';
+import { compressImage, getCameraStream, stopCameraStream } from '../utils/imageUtils';
 import { safeAvatarSrc } from '../utils/avatarFallback';
 import { useAuthStore } from '../store/useStore';
 import { apiFetch } from '../lib/api';
@@ -59,10 +57,7 @@ export default function ChangeAvatarModal({
   const [permissionStatus, setPermissionStatus] = useState<'unknown' | 'granted' | 'prompt' | 'denied'>('unknown');
 
   // Camera capture state
-  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
-  const [isCameraActive, setIsCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState('');
-  const [supportsCamera, setSupportsCamera] = useState(true);
 
   // Refs for local device apps
   const galleryInputRef = useRef<HTMLInputElement>(null);
@@ -78,14 +73,10 @@ export default function ChangeAvatarModal({
       stopCameraStream(cameraStreamRef.current);
       cameraStreamRef.current = null;
     }
-    setCameraStream(null);
-    setIsCameraActive(false);
   }, []);
 
-  // Check hardware camera capability and permissions on mount
+  // Check camera permissions on mount
   useEffect(() => {
-    hasCameraDevice().then((hasCam) => setSupportsCamera(hasCam));
-
     if (navigator?.permissions?.query) {
       try {
         navigator.permissions
@@ -130,8 +121,6 @@ export default function ChangeAvatarModal({
       const stream = await getCameraStream();
       setPermissionStatus('granted');
       cameraStreamRef.current = stream;
-      setCameraStream(stream);
-      setIsCameraActive(true);
       setActiveTab('live-camera');
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -153,13 +142,10 @@ export default function ChangeAvatarModal({
   // Launch in-browser live webcam capture
   const handleStartCamera = async () => {
     setCameraError('');
-    setIsCameraActive(false);
     try {
       const stream = await getCameraStream();
       setPermissionStatus('granted');
       cameraStreamRef.current = stream;
-      setCameraStream(stream);
-      setIsCameraActive(true);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         videoRef.current.play().catch((e) => console.warn('Video play error:', e));
@@ -696,11 +682,7 @@ export default function ChangeAvatarModal({
           <button
             type="button"
             onClick={() => {
-              setSelectedPreview(
-                `https://ui-avatars.com/api/?name=${encodeURIComponent(
-                  currentUser?.name || 'BellBird'
-                )}&background=1769FF&color=fff`
-              );
+              setSelectedPreview(safeAvatarSrc(null, currentUser?.name || 'BellBird'));
             }}
             className="text-xs text-gray-500 hover:text-red-600 flex items-center gap-1 font-semibold transition-colors cursor-pointer"
           >

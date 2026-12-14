@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Loader2, MessageSquareOff } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import PostCard, { Post } from '../components/PostCard';
+import { useSeo } from '../hooks/useSeo';
 
 export default function PostDetail() {
   const { id } = useParams<{ id: string }>();
@@ -10,6 +11,62 @@ export default function PostDetail() {
   const [post, setPost] = useState<Post | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const postSnippet = post?.content
+    ? post.content.replace(/\s+/g, ' ').trim().slice(0, 48)
+    : '';
+  const postFirstHttpImg = post?.media?.find(
+    (m) => m.type !== 'video' && /^https?:\/\//i.test(m.url)
+  );
+  const isIndexablePost = Boolean(post && (!post.visibility || post.visibility === 'public'));
+
+  useSeo({
+    title: post
+      ? `${post.author.name} on BellBird: "${postSnippet}${post.content.length > 48 ? '…' : ''}"`
+      : 'Post Conversation – BellBird',
+    description: post
+      ? `${post.author.name} (@${post.author.username}): ${post.content.replace(/\s+/g, ' ').trim().slice(0, 150)}`
+      : 'Read real-time conversations, replies, and media on BellBird.',
+    canonicalPath: id ? `/post/${id}` : undefined,
+    ogType: 'article',
+    image: postFirstHttpImg?.url || null,
+    imageAlt: postFirstHttpImg?.altText || (post ? `Post by ${post.author.name} on BellBird` : undefined),
+    noIndex: !loading && !isIndexablePost,
+    jsonLd: isIndexablePost && post
+      ? {
+          '@context': 'https://schema.org',
+          '@type': 'SocialMediaPosting',
+          headline: post.content.replace(/\s+/g, ' ').trim().slice(0, 110),
+          articleBody: post.content,
+          datePublished: post.createdAt,
+          ...(post.editedAt ? { dateModified: post.editedAt } : {}),
+          url: `${window.location.origin}/post/${post.id}`,
+          author: {
+            '@type': 'Person',
+            name: post.author.name,
+            alternateName: `@${post.author.username}`,
+            url: `${window.location.origin}/profile/${post.author.id}`,
+          },
+          interactionStatistic: [
+            {
+              '@type': 'InteractionCounter',
+              interactionType: 'https://schema.org/LikeAction',
+              userInteractionCount: post.likes,
+            },
+            {
+              '@type': 'InteractionCounter',
+              interactionType: 'https://schema.org/CommentAction',
+              userInteractionCount: post.comments,
+            },
+            {
+              '@type': 'InteractionCounter',
+              interactionType: 'https://schema.org/ShareAction',
+              userInteractionCount: post.reposts ?? 0,
+            },
+          ],
+        }
+      : null,
+  });
 
   useEffect(() => {
     if (!id) return;

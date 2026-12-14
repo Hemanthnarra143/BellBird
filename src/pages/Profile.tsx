@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useAuthStore } from '../store/useStore';
 import { useTranslationStore, SUPPORTED_LANGUAGES } from '../store/useTranslationStore';
@@ -25,12 +25,12 @@ import {
   X,
 } from 'lucide-react';
 import PostCard, { Post } from '../components/PostCard';
-import ProfileSettingsModal, { SettingsTab } from '../components/ProfileSettingsModal';
 import EditProfileModal from '../components/EditProfileModal';
 import ChangeAvatarModal from '../components/ChangeAvatarModal';
 import TranslationHeaderWidget from '../components/TranslationHeaderWidget';
 import VerifiedBadge from '../components/VerifiedBadge';
 import { safeAvatarSrc } from '../utils/avatarFallback';
+import { useSeo } from '../hooks/useSeo';
 import clsx from 'clsx';
 
 function getSafeExternalUrl(raw?: string | null): string | null {
@@ -60,13 +60,51 @@ export default function Profile() {
   const [loading, setLoading] = useState(true);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
 
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('privacy');
   const [isEditProfileOpen, setIsEditProfileOpen] = useState(false);
   const [isChangeAvatarOpen, setIsChangeAvatarOpen] = useState(false);
   const [followListModal, setFollowListModal] = useState<'followers' | 'following' | null>(null);
   const [followListUsers, setFollowListUsers] = useState<any[]>([]);
   const [followListLoading, setFollowListLoading] = useState(false);
+
+  const isIndexableProfile = Boolean(profile && !profile.isPrivate);
+  const profileHttpAvatar =
+    profile?.avatar && /^https?:\/\//i.test(profile.avatar) ? profile.avatar : null;
+
+  useSeo({
+    title: profile
+      ? `${profile.name} (@${profile.username}) – BellBird`
+      : 'Member Profile – BellBird',
+    description: profile?.bio
+      ? `${profile.name} (@${profile.username}) on BellBird: ${String(profile.bio).replace(/\s+/g, ' ').trim().slice(0, 145)}`
+      : profile
+      ? `Follow ${profile.name} (@${profile.username}) on BellBird for real-time posts, photos, and conversations.`
+      : 'Explore creators and conversations on BellBird.',
+    canonicalPath: profile?.id ? `/profile/${profile.id}` : undefined,
+    ogType: 'profile',
+    image: profileHttpAvatar,
+    imageAlt: profile ? `${profile.name} (@${profile.username}) on BellBird` : undefined,
+    noIndex: !loading && !isIndexableProfile,
+    jsonLd: isIndexableProfile && profile
+      ? {
+          '@context': 'https://schema.org',
+          '@type': 'ProfilePage',
+          url: `${window.location.origin}/profile/${profile.id}`,
+          mainEntity: {
+            '@type': 'Person',
+            name: profile.name,
+            alternateName: `@${profile.username}`,
+            ...(profile.bio ? { description: profile.bio } : {}),
+            url: `${window.location.origin}/profile/${profile.id}`,
+            ...(profileHttpAvatar ? { image: profileHttpAvatar } : {}),
+            interactionStatistic: {
+              '@type': 'InteractionCounter',
+              interactionType: 'https://schema.org/FollowAction',
+              userInteractionCount: profile.followers || 0,
+            },
+          },
+        }
+      : null,
+  });
 
   const { isRealtimeActive, targetLanguage, translateText } = useTranslationStore();
   const [translatedBio, setTranslatedBio] = useState<string | null>(null);
@@ -634,8 +672,6 @@ export default function Profile() {
           ))
         )}
       </div>
-
-      <ProfileSettingsModal isOpen={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} initialTab={settingsTab} />
 
       <EditProfileModal
         isOpen={isEditProfileOpen}

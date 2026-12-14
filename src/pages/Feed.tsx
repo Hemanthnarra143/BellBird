@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { useAuthStore } from '../store/useStore';
 import { apiFetch } from '../lib/api';
 import PostCard, { Post } from '../components/PostCard';

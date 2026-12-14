@@ -20,12 +20,89 @@ import Lists from './pages/Lists';
 import Analytics from './pages/Analytics';
 import Settings from './pages/Settings';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
+import { useSeo } from './hooks/useSeo';
 
 function ScrollToTop() {
   const { pathname } = useLocation();
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [pathname]);
+  return null;
+}
+
+const ROUTE_SEO_MAP: Record<string, { title: string; description: string; noIndex: boolean }> = {
+  '/auth': {
+    title: 'Sign In or Create Account – BellBird',
+    description: 'Sign in to BellBird or create a new account to join real-time conversations.',
+    noIndex: true,
+  },
+  '/search': {
+    title: 'Explore & Search – BellBird',
+    description: 'Search trending hashtags, creators, and public conversations on BellBird.',
+    noIndex: true,
+  },
+  '/bookmarks': {
+    title: 'Saved Bookmarks – BellBird',
+    description: 'Access your privately saved posts and conversation threads on BellBird.',
+    noIndex: true,
+  },
+  '/lists': {
+    title: 'Curated Lists – BellBird',
+    description: 'Organize creators and topics into custom BellBird timelines.',
+    noIndex: true,
+  },
+  '/analytics': {
+    title: 'Creator Analytics – BellBird',
+    description: 'Track impressions, engagement rate, and audience growth on BellBird.',
+    noIndex: true,
+  },
+  '/notifications': {
+    title: 'Notifications – BellBird',
+    description: 'View real-time likes, replies, mentions, reposts, and follow requests.',
+    noIndex: true,
+  },
+  '/messages': {
+    title: 'Direct Messages – BellBird',
+    description: 'Private one-to-one and community messaging on BellBird.',
+    noIndex: true,
+  },
+  '/settings': {
+    title: 'Settings, Privacy & Accessibility – BellBird',
+    description: 'Manage BellBird privacy, muted words, notifications, accessibility, sessions, and data exports.',
+    noIndex: true,
+  },
+  '/admin': {
+    title: 'Moderation Console – BellBird',
+    description: 'BellBird moderation queue, verification approvals, and audit logs.',
+    noIndex: true,
+  },
+};
+
+function RouteSeoDefaults() {
+  const { pathname } = useLocation();
+  const user = useAuthStore((state) => state.user);
+
+  const matched =
+    ROUTE_SEO_MAP[pathname] ||
+    (pathname === '/' && user
+      ? {
+          title: 'Home Feed – BellBird',
+          description:
+            'Join BellBird to share posts, photos, and stories, follow creators, and connect in real-time conversations with built-in privacy controls.',
+          noIndex: false,
+        }
+      : null);
+
+  useSeo({
+    enabled: Boolean(matched),
+    title: matched?.title || 'BellBird – Real-Time Social Community & Conversations',
+    description:
+      matched?.description ||
+      'Join BellBird to share posts, photos, and stories, follow creators, and connect in real-time conversations with built-in privacy controls.',
+    canonicalPath: pathname,
+    noIndex: Boolean(matched?.noIndex),
+  });
+
   return null;
 }
 
@@ -121,6 +198,7 @@ export default function App() {
   return (
     <BrowserRouter>
       <ScrollToTop />
+      <RouteSeoDefaults />
       <Routes>
         <Route path="/auth" element={<Auth />} />
         <Route path="/policies" element={<Policies />} />

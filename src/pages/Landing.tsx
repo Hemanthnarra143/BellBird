@@ -6,6 +6,7 @@ import { apiFetch } from '../lib/api';
 import { safeAvatarSrc } from '../utils/avatarFallback';
 import VerifiedBadge from '../components/VerifiedBadge';
 import type { Post } from '../components/PostCard';
+import { useSeo } from '../hooks/useSeo';
 
 interface TrendItem {
   id: string;
@@ -41,6 +42,14 @@ export default function Landing() {
   const [publicPosts, setPublicPosts] = useState<Post[]>([]);
   const [trends, setTrends] = useState<TrendItem[]>([]);
   const [loading, setLoading] = useState(true);
+
+  useSeo({
+    title: 'BellBird – Real-Time Social Community & Conversations',
+    description:
+      'Join BellBird to share posts, photos, and stories, follow creators, and connect in real-time conversations with built-in privacy controls.',
+    canonicalPath: '/',
+    ogType: 'website',
+  });
 
   useEffect(() => {
     let cancelled = false;

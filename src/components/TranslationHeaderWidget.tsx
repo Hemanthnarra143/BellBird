@@ -1,5 +1,4 @@
-import React from 'react';
-import { Globe, Languages, Zap } from 'lucide-react';
+import { Globe } from 'lucide-react';
 import { useTranslationStore, SUPPORTED_LANGUAGES } from '../store/useTranslationStore';
 import clsx from 'clsx';
 
@@ -8,7 +7,7 @@ interface TranslationHeaderWidgetProps {
 }
 
 export default function TranslationHeaderWidget({ compact = false }: TranslationHeaderWidgetProps) {
-  const { isRealtimeActive, targetLanguage, openModal, toggleRealtime } = useTranslationStore();
+  const { isRealtimeActive, targetLanguage, openModal } = useTranslationStore();
 
   const currentLang =
     SUPPORTED_LANGUAGES.find((l) => l.code === targetLanguage) || SUPPORTED_LANGUAGES[0];

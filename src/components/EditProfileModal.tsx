@@ -3,10 +3,8 @@ import {
   X,
   Camera,
   Upload,
-  Smartphone,
   Image as ImageIcon,
   Check,
-  Sparkles,
   MapPin,
   Globe,
   Loader2,
@@ -197,18 +195,18 @@ export default function EditProfileModal({
           <button
             type="button"
             onClick={handleSave}
-            disabled={isSaving || !name.trim()}
+            disabled={isSaving || isProcessingImage || !name.trim()}
             className={clsx(
               'px-5 py-2 rounded-full font-bold text-sm transition-all flex items-center gap-2 shadow-sm min-h-[38px]',
-              isSaving || !name.trim()
+              isSaving || isProcessingImage || !name.trim()
                 ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
                 : 'bg-[#0A192F] hover:bg-[#1769FF] text-white active:scale-95'
             )}
           >
-            {isSaving ? (
+            {isSaving || isProcessingImage ? (
               <>
                 <Loader2 size={16} className="animate-spin" />
-                <span>Saving...</span>
+                <span>{isProcessingImage ? 'Processing...' : 'Saving...'}</span>
               </>
             ) : (
               <span>Save</span>

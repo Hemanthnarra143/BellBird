@@ -4,24 +4,103 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#1769FF" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      name="robots"
+      content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
+    />
+
+    <!-- Primary SEO Metadata -->
+    <title>BellBird – Real-Time Social Community &amp; Conversations</title>
+    <meta
+      name="description"
+      content="Join BellBird to share posts, photos, and stories, follow creators, and connect in real-time conversations with built-in privacy controls."
+    />
+    <meta name="application-name" content="BellBird" />
+    <meta name="author" content="BellBird" />
+    <link rel="canonical" href="https://bellbird.ai.studio/" />
+
+    <!-- OpenGraph Social Card -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="BellBird" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:title" content="BellBird – Real-Time Social Community &amp; Conversations" />
+    <meta
+      property="og:description"
+      content="Join BellBird to share posts, photos, and stories, follow creators, and connect in real-time conversations with built-in privacy controls."
+    />
+    <meta property="og:url" content="https://bellbird.ai.studio/" />
+    <meta property="og:image" content="/og-card.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="675" />
+    <meta property="og:image:alt" content="BellBird — Real-Time Social Community &amp; Conversations" />
+
+    <!-- Twitter / X Social Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="BellBird – Real-Time Social Community &amp; Conversations" />
+    <meta
+      name="twitter:description"
+      content="Join BellBird to share posts, photos, and stories, follow creators, and connect in real-time conversations with built-in privacy controls."
+    />
+    <meta name="twitter:image" content="/og-card.jpg" />
+    <meta name="twitter:image:alt" content="BellBird — Real-Time Social Community &amp; Conversations" />
+
+    <!-- Icons & PWA -->
+    <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.json" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+
+    <!-- Font Performance Preconnect -->
+    <link rel="dns-prefetch" href="https://fonts.googleapis.com" />
+    <link rel="dns-prefetch" href="https://fonts.gstatic.com" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <title>BellBird</title>
-    <meta name="description" content="A real-time social community platform built for fast conversations, creator discovery, and safe sharing." />
-    <meta property="og:title" content="BellBird" />
-    <meta property="og:description" content="A real-time social community platform built for fast conversations, creator discovery, and safe sharing." />
-    <meta property="og:type" content="website" />
-    <meta name="twitter:card" content="summary_large_image" />
+
+    <!-- Schema.org Structured Data (JSON-LD) -->
+    <script id="bellbird-base-jsonld" type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "name": "BellBird",
+            "description": "Real-time social community platform built for fast conversations, creator discovery, and privacy-first sharing.",
+            "logo": "/icons/icon-512.png"
+          },
+          {
+            "@type": "WebSite",
+            "name": "BellBird",
+            "description": "Join BellBird to share posts, photos, and stories, follow creators, and connect in real-time conversations with built-in privacy controls.",
+            "potentialAction": {
+              "@type": "SearchAction",
+              "target": "/search?q={search_term_string}",
+              "query-input": "required name=search_term_string"
+            }
+          },
+          {
+            "@type": "WebApplication",
+            "name": "BellBird",
+            "applicationCategory": "SocialNetworkingApplication",
+            "operatingSystem": "All",
+            "description": "Share posts, photos, and 24-hour stories, follow creators, and connect in real-time conversations with built-in privacy and accessibility controls.",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          }
+        ]
+      }
+    </script>
   </head>
   <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-[#1769FF] selection:text-white pb-16 md:pb-0 min-h-screen transition-colors">
     <div id="root"></div>

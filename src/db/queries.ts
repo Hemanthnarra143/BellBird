@@ -993,7 +993,18 @@ export async function getTrendingHashtags(limit = 8) {
         postCount: count(postHashtags.postId),
       })
       .from(hashtags)
-      .leftJoin(postHashtags, eq(postHashtags.hashtagId, hashtags.id))
+      .innerJoin(postHashtags, eq(postHashtags.hashtagId, hashtags.id))
+      .innerJoin(posts, eq(posts.id, postHashtags.postId))
+      .innerJoin(users, eq(users.id, posts.userId))
+      .where(
+        and(
+          isNull(posts.deletedAt),
+          eq(posts.visibility, 'public'),
+          isNull(users.deletedAt),
+          eq(users.isPrivate, false),
+          eq(users.isBanned, false)
+        )
+      )
       .groupBy(hashtags.id, hashtags.tag)
       .orderBy(desc(count(postHashtags.postId)), desc(hashtags.createdAt))
       .limit(limit);
@@ -1003,7 +1014,7 @@ export async function getTrendingHashtags(limit = 8) {
       tag: `#${r.tag}`,
       name: `#${r.tag.charAt(0).toUpperCase()}${r.tag.slice(1)}`,
       category: 'Trending on BellBird',
-      chirpsCount: Number(r.postCount) || 1,
+      chirpsCount: Number(r.postCount),
     }));
   } catch (error) {
     throw new Error('Failed to load trending hashtags', { cause: error });

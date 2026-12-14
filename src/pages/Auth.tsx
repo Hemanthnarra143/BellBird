@@ -25,7 +25,7 @@ export default function Auth() {
   const theme = useAuthStore((state) => state.theme);
   const toggleTheme = useAuthStore((state) => state.toggleTheme);
 
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
   const [emailOrUsername, setEmailOrUsername] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
@@ -36,6 +36,12 @@ export default function Auth() {
   const [otpSent, setOtpSent] = useState(false);
   const [otpVerified, setOtpVerified] = useState(false);
   const [previewOtp, setPreviewOtp] = useState<string | null>(null);
+
+  // Password recovery state
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetCode, setResetCode] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetStep, setResetStep] = useState<'request' | 'confirm'>('request');
 
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
@@ -197,6 +203,63 @@ export default function Auth() {
       navigate('/');
     } catch (err: any) {
       setError(err?.message || 'Could not create account.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRequestPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setInfo(null);
+    setLoading(true);
+    try {
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: resetEmail.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not send reset code.');
+      setResetStep('confirm');
+      setInfo(
+        data.previewCode
+          ? `Reset code generated (Preview code: ${data.previewCode}).`
+          : 'A 6-digit password reset code has been sent to your email.'
+      );
+    } catch (err: any) {
+      setError(err?.message || 'Unable to start password recovery.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleConfirmPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setInfo(null);
+    setLoading(true);
+    try {
+      const res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: resetEmail.trim(),
+          code: resetCode.trim(),
+          newPassword: resetNewPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not reset password.');
+      setMode('login');
+      setEmailOrUsername(resetEmail.trim());
+      setPassword('');
+      setResetCode('');
+      setResetNewPassword('');
+      setResetStep('request');
+      setInfo('Password updated! Sign in with your new password.');
+    } catch (err: any) {
+      setError(err?.message || 'Password reset failed.');
     } finally {
       setLoading(false);
     }
@@ -370,9 +433,23 @@ export default function Auth() {
                   </div>
 
                   <div>
-                    <label htmlFor="login-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Password
-                    </label>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label htmlFor="login-password" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Password
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('reset');
+                          setResetStep('request');
+                          setError(null);
+                          setInfo(null);
+                        }}
+                        className="text-xs font-semibold text-[#1769FF] hover:underline cursor-pointer"
+                      >
+                        Forgot password?
+                      </button>
+                    </div>
                     <div className="relative">
                       <Lock size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                       <input
@@ -406,6 +483,89 @@ export default function Auth() {
                     Explore with Demo Account (demo@bellbird.app)
                   </button>
                 </form>
+              ) : mode === 'reset' ? (
+                resetStep === 'request' ? (
+                  <form onSubmit={handleRequestPasswordReset} className="space-y-4">
+                    <div>
+                      <h2 className="text-sm font-bold text-[#0A192F] dark:text-white mb-1">Reset your password</h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Enter your BellBird account email to receive a 6-digit recovery code.
+                      </p>
+                    </div>
+                    <div>
+                      <label htmlFor="reset-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        Account email
+                      </label>
+                      <input
+                        id="reset-email"
+                        type="email"
+                        required
+                        value={resetEmail}
+                        onChange={(e) => setResetEmail(e.target.value)}
+                        placeholder="you@example.com"
+                        className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:border-[#1769FF] focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#1769FF] hover:bg-blue-600 text-white font-bold text-sm cursor-pointer disabled:opacity-60"
+                    >
+                      {loading ? 'Sending code...' : 'Send recovery code'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('login');
+                        setError(null);
+                      }}
+                      className="w-full text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      Back to sign in
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleConfirmPasswordReset} className="space-y-4">
+                    <div>
+                      <label htmlFor="reset-code" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        6-digit recovery code
+                      </label>
+                      <input
+                        id="reset-code"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        required
+                        value={resetCode}
+                        onChange={(e) => setResetCode(e.target.value.replace(/\D/g, ''))}
+                        placeholder="123456"
+                        className="w-full px-3.5 py-2.5 text-sm font-mono tracking-widest rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:border-[#1769FF] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="reset-new-pw" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        New password (min 8 characters)
+                      </label>
+                      <input
+                        id="reset-new-pw"
+                        type="password"
+                        minLength={8}
+                        required
+                        value={resetNewPassword}
+                        onChange={(e) => setResetNewPassword(e.target.value)}
+                        placeholder="Enter a new strong password"
+                        className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:border-[#1769FF] focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={loading || resetCode.length !== 6}
+                      className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#1769FF] hover:bg-blue-600 text-white font-bold text-sm cursor-pointer disabled:opacity-60"
+                    >
+                      {loading ? 'Updating password...' : 'Update password'}
+                    </button>
+                  </form>
+                )
               ) : (
                 <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

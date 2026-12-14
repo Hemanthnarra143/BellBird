@@ -9,7 +9,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { GoogleGenAI } from '@google/genai';
-import { and, desc, eq, ilike, isNull, or } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
 
 import { db } from './src/db/index.ts';
 import {
@@ -25,19 +25,34 @@ import {
   messages,
   reports,
   blocks,
+  stories,
+  storyViews,
+  lists,
+  listMembers,
+  verificationRequests,
+  auditLogs,
 } from './src/db/schema.ts';
 import { ensureSeeded } from './src/db/seed.ts';
 import {
   getHydratedUsersByIds,
   findUserByIdentifier,
   listPublicUsers,
+  getUserFollowersList,
+  getUserFollowingList,
   getFeedPosts,
+  getPostById,
   hydratePosts,
+  indexPostHashtags,
   createPostWithEntities,
   getTrendingHashtags,
   searchPlatform,
   getPostComments,
   getUserNotifications,
+  getActiveStories,
+  getUserLists,
+  getListPosts,
+  getCreatorAnalytics,
+  logAdminAction,
   getAdminOverview,
 } from './src/db/queries.ts';
 import {
@@ -59,6 +74,8 @@ import {
   validateMediaPayload,
   issueOtp,
   verifyOtpCode,
+  issueResetCode,
+  verifyResetCode,
 } from './src/middleware/security.ts';
 
 dotenv.config();
@@ -110,11 +127,50 @@ const createPostSchema = z.object({
   content: z.string().trim().min(1, 'Post content cannot be empty').max(2000),
   image: z.string().nullable().optional(),
   mediaUrl: z.string().nullable().optional(),
-  mediaType: z.enum(['image', 'video']).optional(),
+  mediaType: z.enum(['image', 'video', 'gif']).optional(),
+  quotedPostId: z.string().nullable().optional(),
+});
+
+const updatePostSchema = z.object({
+  content: z.string().trim().min(1, 'Post content cannot be empty').max(2000),
 });
 
 const createCommentSchema = z.object({
   content: z.string().trim().min(1, 'Comment cannot be empty').max(1000),
+  parentCommentId: z.string().nullable().optional(),
+});
+
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().email('Enter a valid account email').max(120),
+});
+
+const resetPasswordSchema = z.object({
+  email: z.string().trim().email('Enter a valid account email').max(120),
+  code: z.string().trim().length(6, 'Reset code must be 6 digits'),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters').max(128),
+});
+
+const createStorySchema = z.object({
+  mediaUrl: z.string().nullable().optional(),
+  mediaType: z.enum(['text', 'image', 'video']).default('text'),
+  caption: z.string().trim().max(280).default(''),
+  bgColor: z.string().trim().max(32).default('#1769FF'),
+});
+
+const storyViewSchema = z.object({
+  reaction: z.string().trim().max(12).optional(),
+});
+
+const createListSchema = z.object({
+  name: z.string().trim().min(2, 'List name must be at least 2 characters').max(60),
+  description: z.string().trim().max(200).optional(),
+  isPrivate: z.boolean().optional(),
+});
+
+const verificationRequestSchema = z.object({
+  badgeType: z.enum(['blue', 'gold', 'silver']).default('blue'),
+  category: z.string().trim().min(2).max(50).default('Creator'),
+  reason: z.string().trim().min(10, 'Please explain why your account qualifies for verification').max(600),
 });
 
 const updateProfileSchema = z.object({
@@ -147,11 +203,17 @@ const adminUserPatchSchema = z.object({
   isSuspended: z.boolean().optional(),
   isBanned: z.boolean().optional(),
   isVerified: z.boolean().optional(),
+  badgeType: z.enum(['blue', 'gold', 'silver']).optional(),
 });
 
 const adminReportPatchSchema = z.object({
   status: z.enum(['open', 'resolved', 'dismissed']),
   removePost: z.boolean().optional(),
+});
+
+const adminVerificationPatchSchema = z.object({
+  status: z.enum(['approved', 'rejected']),
+  badgeType: z.enum(['blue', 'gold', 'silver']).optional(),
 });
 
 const DEFAULT_GROUPS = [
@@ -209,23 +271,52 @@ async function startServer() {
   const wss = new WebSocketServer({ server, path: '/ws' });
   const wsClients = new Set<AuthedSocket>();
 
+  function getOnlineUserIds(): string[] {
+    const ids = new Set<string>();
+    for (const c of wsClients) {
+      if (c.readyState === WebSocket.OPEN && c.userId) {
+        ids.add(String(c.userId));
+      }
+    }
+    return Array.from(ids);
+  }
+
+  function broadcastPresence() {
+    const payload = JSON.stringify({ event: 'PRESENCE_UPDATE', data: { onlineUserIds: getOnlineUserIds() } });
+    for (const client of wsClients) {
+      if (client.readyState !== WebSocket.OPEN) continue;
+      try {
+        client.send(payload);
+      } catch {
+        wsClients.delete(client);
+      }
+    }
+  }
+
   wss.on('connection', async (ws: AuthedSocket, req) => {
     ws.isAlive = true;
     wsClients.add(ws);
 
-    // Optional initial token in query string
     try {
       const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
       const token = url.searchParams.get('token') || undefined;
       if (token) {
         const user = await resolveTokenToUser(token);
-        if (user) ws.userId = user.id;
+        if (user) {
+          ws.userId = user.id;
+          broadcastPresence();
+        }
       }
     } catch {
       // Ignore malformed query
     }
 
-    ws.send(JSON.stringify({ event: 'CONNECTED', data: { timestamp: new Date().toISOString() } }));
+    ws.send(
+      JSON.stringify({
+        event: 'CONNECTED',
+        data: { timestamp: new Date().toISOString(), onlineUserIds: getOnlineUserIds() },
+      })
+    );
 
     ws.on('pong', () => {
       ws.isAlive = true;
@@ -239,6 +330,22 @@ async function startServer() {
           if (user) {
             ws.userId = user.id;
             ws.send(JSON.stringify({ event: 'AUTHENTICATED', data: { userId: String(user.id) } }));
+            broadcastPresence();
+          }
+        } else if (parsed.type === 'TYPING' && ws.userId) {
+          const isTyping = Boolean(parsed.isTyping);
+          const groupRoomId = typeof parsed.groupRoomId === 'string' ? parsed.groupRoomId : undefined;
+          const receiverId = parsed.receiverId ? Number(parsed.receiverId) : undefined;
+          const typingPayload = {
+            userId: String(ws.userId),
+            receiverId: receiverId && Number.isFinite(receiverId) ? String(receiverId) : undefined,
+            groupRoomId,
+            isTyping,
+          };
+          if (groupRoomId) {
+            broadcastRealtime('TYPING', typingPayload);
+          } else if (receiverId && Number.isFinite(receiverId)) {
+            broadcastRealtime('TYPING', typingPayload, [receiverId]);
           }
         } else if (parsed.type === 'PING') {
           ws.send(JSON.stringify({ event: 'PONG', data: { ts: Date.now() } }));
@@ -249,13 +356,17 @@ async function startServer() {
     });
 
     ws.on('close', () => {
+      const hadUser = Boolean(ws.userId);
       wsClients.delete(ws);
+      if (hadUser) broadcastPresence();
     });
   });
 
   const wsHeartbeat = setInterval(() => {
+    let removed = false;
     for (const client of wsClients) {
       if (client.isAlive === false) {
+        if (client.userId) removed = true;
         wsClients.delete(client);
         client.terminate();
         continue;
@@ -263,6 +374,7 @@ async function startServer() {
       client.isAlive = false;
       client.ping();
     }
+    if (removed) broadcastPresence();
   }, 30000);
   wsHeartbeat.unref?.();
 
@@ -472,6 +584,67 @@ async function startServer() {
     }
   });
 
+  app.post('/api/auth/forgot-password', otpLimiter, async (req, res) => {
+    const parsed = forgotPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter a valid email.' });
+    }
+    const normalizedEmail = parsed.data.email.toLowerCase();
+    try {
+      const [found] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.email, normalizedEmail), isNull(users.deletedAt)))
+        .limit(1);
+
+      if (!found) {
+        return res.status(404).json({ error: 'No BellBird account was found with that email.' });
+      }
+
+      const { code, expiresInSeconds } = issueResetCode(normalizedEmail);
+      return res.json({
+        success: true,
+        expiresInSeconds,
+        message: 'A 6-digit password reset code has been generated.',
+        ...(process.env.NODE_ENV !== 'production' ? { previewCode: code } : {}),
+      });
+    } catch (err) {
+      console.error('[Auth] Forgot password error:', err);
+      return res.status(500).json({ error: 'Unable to start password recovery.' });
+    }
+  });
+
+  app.post('/api/auth/reset-password', authLimiter, async (req, res) => {
+    const parsed = resetPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid reset request.' });
+    }
+
+    const normalizedEmail = parsed.data.email.toLowerCase();
+    const check = verifyResetCode(normalizedEmail, parsed.data.code);
+    if (!check.ok) {
+      return res.status(400).json({ error: check.error });
+    }
+
+    try {
+      const passwordHash = await hashPassword(parsed.data.newPassword);
+      const updated = await db
+        .update(users)
+        .set({ passwordHash, provider: 'password' })
+        .where(and(eq(users.email, normalizedEmail), isNull(users.deletedAt)))
+        .returning({ id: users.id });
+
+      if (updated.length === 0) {
+        return res.status(404).json({ error: 'Account not found.' });
+      }
+
+      return res.json({ success: true, message: 'Password updated successfully. You can now sign in.' });
+    } catch (err) {
+      console.error('[Auth] Reset password error:', err);
+      return res.status(500).json({ error: 'Unable to reset password.' });
+    }
+  });
+
   // --- USERS & PROFILES ---
 
   app.get('/api/users', optionalAuth, async (req, res) => {
@@ -492,10 +665,43 @@ async function startServer() {
           ? (await getHydratedUsersByIds([req.authUser.id], req.authUser.id, true)).get(req.authUser.id) || null
           : await findUserByIdentifier(rawId, req.authUser?.id);
       if (!target) return res.status(404).json({ error: 'User not found.' });
+
+      const targetNumId = Number(target.id);
+      if (Number.isFinite(targetNumId) && req.authUser?.id !== targetNumId) {
+        db.update(profiles)
+          .set({ profileVisits: sql`${profiles.profileVisits} + 1` })
+          .where(eq(profiles.userId, targetNumId))
+          .catch(() => {});
+      }
+
       return res.json(target);
     } catch (err) {
       console.error('[Users] Get error:', err);
       return res.status(500).json({ error: 'Failed to load user profile.' });
+    }
+  });
+
+  app.get('/api/users/:id/followers', optionalAuth, async (req, res) => {
+    try {
+      const target = await findUserByIdentifier(String(req.params.id), req.authUser?.id);
+      if (!target) return res.status(404).json({ error: 'User not found.' });
+      const list = await getUserFollowersList(Number(target.id), req.authUser?.id);
+      return res.json(list);
+    } catch (err) {
+      console.error('[Users] Followers list error:', err);
+      return res.status(500).json({ error: 'Failed to load followers.' });
+    }
+  });
+
+  app.get('/api/users/:id/following', optionalAuth, async (req, res) => {
+    try {
+      const target = await findUserByIdentifier(String(req.params.id), req.authUser?.id);
+      if (!target) return res.status(404).json({ error: 'User not found.' });
+      const list = await getUserFollowingList(Number(target.id), req.authUser?.id);
+      return res.json(list);
+    } catch (err) {
+      console.error('[Users] Following list error:', err);
+      return res.status(500).json({ error: 'Failed to load following.' });
     }
   });
 
@@ -670,6 +876,41 @@ async function startServer() {
     }
   });
 
+  app.post('/api/users/:id/mute', requireAuth, async (req, res) => {
+    const actor = req.authUser!;
+    const targetId = Number(req.params.id);
+    if (!Number.isFinite(targetId) || targetId === actor.id) {
+      return res.status(400).json({ error: 'Invalid account to mute.' });
+    }
+
+    try {
+      const [existing] = await db
+        .select()
+        .from(blocks)
+        .where(and(eq(blocks.blockerId, actor.id), eq(blocks.blockedUserId, targetId)))
+        .limit(1);
+
+      if (existing && existing.muteOnly) {
+        await db.delete(blocks).where(and(eq(blocks.blockerId, actor.id), eq(blocks.blockedUserId, targetId)));
+        return res.json({ muted: false, targetUserId: String(targetId) });
+      }
+
+      if (existing) {
+        await db
+          .update(blocks)
+          .set({ muteOnly: true })
+          .where(and(eq(blocks.blockerId, actor.id), eq(blocks.blockedUserId, targetId)));
+      } else {
+        await db.insert(blocks).values({ blockerId: actor.id, blockedUserId: targetId, muteOnly: true });
+      }
+
+      return res.json({ muted: true, targetUserId: String(targetId) });
+    } catch (err) {
+      console.error('[Users] Mute error:', err);
+      return res.status(500).json({ error: 'Failed to update mute status.' });
+    }
+  });
+
   app.get('/api/blocks', requireAuth, async (req, res) => {
     try {
       const rows = await db.select().from(blocks).where(eq(blocks.blockerId, req.authUser!.id));
@@ -697,13 +938,14 @@ async function startServer() {
       const limit = Number(req.query.limit) || 20;
       const offset = Number(req.query.offset) || 0;
       const authorId = req.query.authorId ? Number(req.query.authorId) : null;
+      const feed = req.query.feed === 'following' ? 'following' : 'for-you';
       const result = await getFeedPosts({
         viewerId: req.authUser?.id,
         authorId: Number.isFinite(authorId) ? authorId : null,
+        feed,
         limit,
         offset,
       });
-      // Support both paginated wrapper when ?paginated=true and array compatibility
       if (req.query.paginated === 'true') {
         return res.json(result);
       }
@@ -711,6 +953,20 @@ async function startServer() {
     } catch (err) {
       console.error('[Posts] Feed error:', err);
       return res.status(500).json({ error: 'Failed to load posts.' });
+    }
+  });
+
+  app.get('/api/posts/:id', optionalAuth, async (req, res) => {
+    const postId = Number(req.params.id);
+    if (!Number.isFinite(postId)) return res.status(400).json({ error: 'Invalid post ID.' });
+    try {
+      const post = await getPostById(postId, req.authUser?.id);
+      if (!post) return res.status(404).json({ error: 'Post not found.' });
+      const postComments = await getPostComments(postId, req.authUser?.id);
+      return res.json({ post, comments: postComments });
+    } catch (err) {
+      console.error('[Posts] Detail error:', err);
+      return res.status(500).json({ error: 'Failed to load post.' });
     }
   });
 
@@ -722,6 +978,8 @@ async function startServer() {
 
     const mediaUrl = parsed.data.mediaUrl ?? parsed.data.image ?? null;
     const mediaType = parsed.data.mediaType || (mediaUrl?.startsWith('data:video/') ? 'video' : 'image');
+    const quotedPostId =
+      parsed.data.quotedPostId && /^\d+$/.test(parsed.data.quotedPostId) ? Number(parsed.data.quotedPostId) : null;
 
     if (mediaUrl) {
       const check = validateMediaPayload(mediaUrl, mediaType);
@@ -729,22 +987,60 @@ async function startServer() {
     }
 
     try {
-      const { post, mentionedUserIds } = await createPostWithEntities({
+      const { post, mentionedUserIds, quotedAuthorId } = await createPostWithEntities({
         userId: req.authUser!.id,
         content: parsed.data.content,
         mediaUrl,
         mediaType,
+        quotedPostId,
       });
 
       broadcastRealtime('NEW_POST', post);
       if (mentionedUserIds.length > 0) {
         broadcastRealtime('NOTIFICATION', { type: 'mention', postId: post.id }, mentionedUserIds);
       }
+      if (quotedAuthorId) {
+        broadcastRealtime('NOTIFICATION', { type: 'quote', postId: post.id }, [quotedAuthorId]);
+      }
 
       return res.status(201).json(post);
     } catch (err) {
       console.error('[Posts] Create error:', err);
       return res.status(500).json({ error: 'Failed to publish post.' });
+    }
+  });
+
+  app.patch('/api/posts/:id', requireAuth, async (req, res) => {
+    const postId = Number(req.params.id);
+    if (!Number.isFinite(postId)) return res.status(400).json({ error: 'Invalid post ID.' });
+
+    const parsed = updatePostSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid post content.' });
+    }
+
+    try {
+      const [existing] = await db.select().from(posts).where(and(eq(posts.id, postId), isNull(posts.deletedAt))).limit(1);
+      if (!existing) return res.status(404).json({ error: 'Post not found.' });
+      if (existing.userId !== req.authUser!.id && req.authUser!.role !== 'admin') {
+        return res.status(403).json({ error: 'You can only edit your own posts.' });
+      }
+
+      const [updatedRow] = await db
+        .update(posts)
+        .set({ content: parsed.data.content, editedAt: new Date() })
+        .where(eq(posts.id, postId))
+        .returning();
+
+      await indexPostHashtags(postId, parsed.data.content);
+      const [hydrated] = await hydratePosts([updatedRow], req.authUser!.id);
+      if (hydrated) {
+        broadcastRealtime('POST_UPDATED', hydrated);
+      }
+      return res.json(hydrated);
+    } catch (err) {
+      console.error('[Posts] Edit error:', err);
+      return res.status(500).json({ error: 'Failed to update post.' });
     }
   });
 
@@ -760,7 +1056,6 @@ async function startServer() {
         return res.status(403).json({ error: 'You do not have permission to delete this post.' });
       }
 
-      // Soft delete
       await db.update(posts).set({ deletedAt: new Date() }).where(eq(posts.id, postId));
       broadcastRealtime('POST_DELETED', { postId: String(postId) });
       return res.json({ success: true, postId: String(postId) });
@@ -802,6 +1097,7 @@ async function startServer() {
       }
 
       const [hydrated] = await hydratePosts([postRow], actor.id);
+      if (hydrated) broadcastRealtime('POST_UPDATED', { id: hydrated.id, likes: hydrated.likes, comments: hydrated.comments, reposts: hydrated.reposts });
       return res.json(hydrated);
     } catch (err) {
       console.error('[Posts] Like error:', err);
@@ -841,6 +1137,7 @@ async function startServer() {
       }
 
       const [hydrated] = await hydratePosts([postRow], actor.id);
+      if (hydrated) broadcastRealtime('POST_UPDATED', { id: hydrated.id, likes: hydrated.likes, comments: hydrated.comments, reposts: hydrated.reposts });
       return res.json(hydrated);
     } catch (err) {
       console.error('[Posts] Repost error:', err);
@@ -870,6 +1167,11 @@ async function startServer() {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid comment' });
     }
 
+    const parentCommentId =
+      parsed.data.parentCommentId && /^\d+$/.test(parsed.data.parentCommentId)
+        ? Number(parsed.data.parentCommentId)
+        : null;
+
     try {
       const [postRow] = await db.select().from(posts).where(and(eq(posts.id, postId), isNull(posts.deletedAt))).limit(1);
       if (!postRow) return res.status(404).json({ error: 'Post not found.' });
@@ -879,6 +1181,7 @@ async function startServer() {
         .values({
           userId: actor.id,
           postId,
+          parentCommentId,
           content: parsed.data.content,
         })
         .returning();
@@ -889,7 +1192,7 @@ async function startServer() {
           sourceUserId: actor.id,
           type: 'comment',
           postId,
-          message: 'commented on your post',
+          message: parentCommentId ? 'replied to a thread on your post' : 'commented on your post',
         });
         broadcastRealtime('NOTIFICATION', { type: 'comment', postId: String(postId) }, [postRow.userId]);
       }
@@ -899,6 +1202,7 @@ async function startServer() {
         id: String(created.id),
         postId: String(created.postId),
         userId: String(created.userId),
+        parentCommentId: created.parentCommentId ? String(created.parentCommentId) : null,
         content: created.content,
         createdAt: created.createdAt.toISOString(),
         author: authorMap.get(actor.id) || null,
@@ -1169,6 +1473,7 @@ async function startServer() {
           senderId: String(m.senderId),
           receiverId: m.receiverId ? String(m.receiverId) : null,
           content: m.content,
+          readAt: m.readAt ? m.readAt.toISOString() : null,
           createdAt: m.createdAt.toISOString(),
           sender: senderMap.get(m.senderId) || null,
         }))
@@ -1176,6 +1481,36 @@ async function startServer() {
     } catch (err) {
       console.error('[Messages] Fetch error:', err);
       return res.status(500).json({ error: 'Failed to load messages.' });
+    }
+  });
+
+  app.post('/api/messages/:userId/read', requireAuth, async (req, res) => {
+    const actor = req.authUser!;
+    const peerId = Number(req.params.userId);
+    if (!Number.isFinite(peerId)) return res.status(400).json({ error: 'Invalid user ID.' });
+
+    try {
+      const now = new Date();
+      await db
+        .update(messages)
+        .set({ readAt: now })
+        .where(
+          and(
+            eq(messages.senderId, peerId),
+            eq(messages.receiverId, actor.id),
+            isNull(messages.readAt),
+            isNull(messages.deletedAt)
+          )
+        );
+      broadcastRealtime(
+        'MESSAGES_READ',
+        { readerId: String(actor.id), peerId: String(peerId), readAt: now.toISOString() },
+        [actor.id, peerId]
+      );
+      return res.json({ success: true, readAt: now.toISOString() });
+    } catch (err) {
+      console.error('[Messages] Mark read error:', err);
+      return res.status(500).json({ error: 'Failed to mark messages as read.' });
     }
   });
 
@@ -1220,14 +1555,16 @@ async function startServer() {
         return res.status(400).json({ error: 'A recipient or group room is required.' });
       }
 
-      // Check if blocked
       const [blockedRow] = await db
         .select()
         .from(blocks)
         .where(
-          or(
-            and(eq(blocks.blockerId, targetId), eq(blocks.blockedUserId, actor.id)),
-            and(eq(blocks.blockerId, actor.id), eq(blocks.blockedUserId, targetId))
+          and(
+            eq(blocks.muteOnly, false),
+            or(
+              and(eq(blocks.blockerId, targetId), eq(blocks.blockedUserId, actor.id)),
+              and(eq(blocks.blockerId, actor.id), eq(blocks.blockedUserId, targetId))
+            )
           )
         )
         .limit(1);
@@ -1251,6 +1588,7 @@ async function startServer() {
         senderId: String(created.senderId),
         receiverId: String(targetId),
         content: created.content,
+        readAt: null,
         createdAt: created.createdAt.toISOString(),
         sender: senderMap.get(actor.id) || null,
       };
@@ -1346,6 +1684,336 @@ async function startServer() {
     }
   });
 
+  // --- CURATED ANIMATED REACTION GIFS (Local SVG motion stickers, zero external CDN dependencies) ---
+
+  const REACTION_GIFS: Record<string, { label: string; bg: string; accent: string; text: string; sub: string }> = {
+    celebrate: { label: 'Celebrate', bg: '#0A192F', accent: '#1769FF', text: 'LET’S GO!', sub: 'BIG WIN' },
+    applause: { label: 'Bravo', bg: '#111827', accent: '#10B981', text: 'BRAVO', sub: 'WELL PLAYED' },
+    fire: { label: 'On Fire', bg: '#1F1215', accent: '#F97316', text: 'PURE FIRE', sub: 'TRENDING NOW' },
+    mindblown: { label: 'Mind Blown', bg: '#161032', accent: '#8B5CF6', text: 'NEXT LEVEL', sub: 'BRILLIANT TAKE' },
+    shipit: { label: 'Ship It', bg: '#06202B', accent: '#06B6D4', text: 'SHIPPED', sub: 'LIVE IN PROD' },
+    coffee: { label: 'Coffee Break', bg: '#1C140E', accent: '#F59E0B', text: 'GOOD MORNING', sub: 'COFFEE FIRST' },
+  };
+
+  app.get('/api/gifs/:slug', (req, res) => {
+    const slug = String(req.params.slug).replace(/\.svg$/i, '').toLowerCase();
+    const item = REACTION_GIFS[slug];
+    if (!item) return res.status(404).json({ error: 'GIF not found' });
+
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270" width="480" height="270">
+      <defs>
+        <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="${item.bg}"/>
+          <stop offset="100%" stop-color="${item.accent}"/>
+        </linearGradient>
+      </defs>
+      <rect width="480" height="270" rx="20" fill="url(#g)"/>
+      <circle cx="90" cy="60" r="46" fill="#ffffff" fill-opacity="0.08">
+        <animate attributeName="r" values="42;56;42" dur="2.6s" repeatCount="indefinite"/>
+      </circle>
+      <circle cx="400" cy="215" r="58" fill="#ffffff" fill-opacity="0.08">
+        <animate attributeName="r" values="54;68;54" dur="3.1s" repeatCount="indefinite"/>
+      </circle>
+      <rect x="28" y="24" width="60" height="24" rx="12" fill="#000000" fill-opacity="0.35"/>
+      <text x="58" y="40" text-anchor="middle" fill="#ffffff" font-family="system-ui,sans-serif" font-size="11" font-weight="800" letter-spacing="1.5">GIF</text>
+      <text x="240" y="138" text-anchor="middle" fill="#ffffff" font-family="system-ui,sans-serif" font-size="42" font-weight="900" letter-spacing="1">
+        ${item.text}
+        <animate attributeName="y" values="138;130;138" dur="1.8s" repeatCount="indefinite"/>
+      </text>
+      <text x="240" y="176" text-anchor="middle" fill="#ffffff" fill-opacity="0.85" font-family="system-ui,sans-serif" font-size="14" font-weight="700" letter-spacing="3">${item.sub}</text>
+    </svg>`;
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.status(200).send(svg);
+  });
+
+  // --- 24-HOUR STORIES ---
+
+  app.get('/api/stories', optionalAuth, async (req, res) => {
+    try {
+      const list = await getActiveStories(req.authUser?.id);
+      return res.json(list);
+    } catch (err) {
+      console.error('[Stories] List error:', err);
+      return res.status(500).json({ error: 'Failed to load stories.' });
+    }
+  });
+
+  app.post('/api/stories', requireAuth, postLimiter, async (req, res) => {
+    const parsed = createStorySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid story payload.' });
+    }
+
+    const { mediaUrl, mediaType, caption, bgColor } = parsed.data;
+    if (!mediaUrl && !caption.trim()) {
+      return res.status(400).json({ error: 'Add a caption or upload an image for your story.' });
+    }
+    if (mediaUrl) {
+      const check = validateMediaPayload(mediaUrl, mediaType === 'video' ? 'video' : 'image');
+      if (!check.valid) return res.status(400).json({ error: check.error });
+    }
+
+    try {
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      const [created] = await db
+        .insert(stories)
+        .values({
+          userId: req.authUser!.id,
+          mediaUrl: mediaUrl || null,
+          mediaType,
+          caption: caption.trim(),
+          bgColor,
+          expiresAt,
+        })
+        .returning();
+
+      const allStories = await getActiveStories(req.authUser!.id);
+      const hydrated = allStories.find((s) => s.id === String(created.id)) || null;
+      if (hydrated) {
+        broadcastRealtime('STORY_CREATED', hydrated);
+      }
+      return res.status(201).json(hydrated);
+    } catch (err) {
+      console.error('[Stories] Create error:', err);
+      return res.status(500).json({ error: 'Failed to publish story.' });
+    }
+  });
+
+  app.post('/api/stories/:id/view', requireAuth, async (req, res) => {
+    const storyId = Number(req.params.id);
+    if (!Number.isFinite(storyId)) return res.status(400).json({ error: 'Invalid story ID.' });
+
+    const parsed = storyViewSchema.safeParse(req.body || {});
+    const reaction = parsed.success ? parsed.data.reaction : undefined;
+
+    try {
+      const [existing] = await db
+        .select()
+        .from(storyViews)
+        .where(and(eq(storyViews.storyId, storyId), eq(storyViews.viewerId, req.authUser!.id)))
+        .limit(1);
+
+      if (existing) {
+        if (reaction !== undefined) {
+          await db
+            .update(storyViews)
+            .set({ reaction })
+            .where(and(eq(storyViews.storyId, storyId), eq(storyViews.viewerId, req.authUser!.id)));
+        }
+      } else {
+        await db.insert(storyViews).values({
+          storyId,
+          viewerId: req.authUser!.id,
+          reaction: reaction || null,
+        });
+      }
+
+      return res.json({ success: true, storyId: String(storyId), reaction: reaction || existing?.reaction || null });
+    } catch (err) {
+      console.error('[Stories] View error:', err);
+      return res.status(500).json({ error: 'Failed to record story view.' });
+    }
+  });
+
+  app.delete('/api/stories/:id', requireAuth, async (req, res) => {
+    const storyId = Number(req.params.id);
+    if (!Number.isFinite(storyId)) return res.status(400).json({ error: 'Invalid story ID.' });
+    try {
+      const [existing] = await db.select().from(stories).where(eq(stories.id, storyId)).limit(1);
+      if (!existing) return res.status(404).json({ error: 'Story not found.' });
+      if (existing.userId !== req.authUser!.id && req.authUser!.role !== 'admin') {
+        return res.status(403).json({ error: 'You can only delete your own story.' });
+      }
+      await db.delete(stories).where(eq(stories.id, storyId));
+      return res.json({ success: true, storyId: String(storyId) });
+    } catch (err) {
+      console.error('[Stories] Delete error:', err);
+      return res.status(500).json({ error: 'Failed to delete story.' });
+    }
+  });
+
+  // --- CUSTOM USER LISTS ---
+
+  app.get('/api/lists', requireAuth, async (req, res) => {
+    try {
+      const list = await getUserLists(req.authUser!.id);
+      return res.json(list);
+    } catch (err) {
+      console.error('[Lists] Fetch error:', err);
+      return res.status(500).json({ error: 'Failed to load lists.' });
+    }
+  });
+
+  app.post('/api/lists', requireAuth, postLimiter, async (req, res) => {
+    const parsed = createListSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid list details.' });
+    }
+    try {
+      const [created] = await db
+        .insert(lists)
+        .values({
+          ownerId: req.authUser!.id,
+          name: parsed.data.name,
+          description: parsed.data.description || '',
+          isPrivate: Boolean(parsed.data.isPrivate),
+        })
+        .returning();
+
+      const all = await getUserLists(req.authUser!.id);
+      const hydrated = all.find((l) => l.id === String(created.id)) || null;
+      return res.status(201).json(hydrated);
+    } catch (err) {
+      console.error('[Lists] Create error:', err);
+      return res.status(500).json({ error: 'Failed to create list.' });
+    }
+  });
+
+  app.delete('/api/lists/:id', requireAuth, async (req, res) => {
+    const listId = Number(req.params.id);
+    if (!Number.isFinite(listId)) return res.status(400).json({ error: 'Invalid list ID.' });
+    try {
+      const [existing] = await db.select().from(lists).where(eq(lists.id, listId)).limit(1);
+      if (!existing) return res.status(404).json({ error: 'List not found.' });
+      if (existing.ownerId !== req.authUser!.id && req.authUser!.role !== 'admin') {
+        return res.status(403).json({ error: 'Only the list owner can delete this list.' });
+      }
+      await db.delete(lists).where(eq(lists.id, listId));
+      return res.json({ success: true });
+    } catch (err) {
+      console.error('[Lists] Delete error:', err);
+      return res.status(500).json({ error: 'Failed to delete list.' });
+    }
+  });
+
+  app.post('/api/lists/:id/members', requireAuth, async (req, res) => {
+    const listId = Number(req.params.id);
+    const memberId = Number(req.body?.memberId);
+    if (!Number.isFinite(listId) || !Number.isFinite(memberId)) {
+      return res.status(400).json({ error: 'Invalid list or member ID.' });
+    }
+    try {
+      const [listRow] = await db.select().from(lists).where(eq(lists.id, listId)).limit(1);
+      if (!listRow) return res.status(404).json({ error: 'List not found.' });
+      if (listRow.ownerId !== req.authUser!.id) {
+        return res.status(403).json({ error: 'Only the list owner can manage members.' });
+      }
+
+      const [existing] = await db
+        .select()
+        .from(listMembers)
+        .where(and(eq(listMembers.listId, listId), eq(listMembers.memberId, memberId)))
+        .limit(1);
+
+      if (existing) {
+        await db.delete(listMembers).where(and(eq(listMembers.listId, listId), eq(listMembers.memberId, memberId)));
+        return res.json({ added: false, memberId: String(memberId) });
+      }
+
+      await db.insert(listMembers).values({ listId, memberId }).onConflictDoNothing();
+      return res.json({ added: true, memberId: String(memberId) });
+    } catch (err) {
+      console.error('[Lists] Member toggle error:', err);
+      return res.status(500).json({ error: 'Failed to update list member.' });
+    }
+  });
+
+  app.get('/api/lists/:id/posts', requireAuth, async (req, res) => {
+    const listId = Number(req.params.id);
+    if (!Number.isFinite(listId)) return res.status(400).json({ error: 'Invalid list ID.' });
+    try {
+      const [listRow] = await db.select().from(lists).where(eq(lists.id, listId)).limit(1);
+      if (!listRow) return res.status(404).json({ error: 'List not found.' });
+      if (listRow.isPrivate && listRow.ownerId !== req.authUser!.id) {
+        return res.status(403).json({ error: 'This list is private.' });
+      }
+      const listPosts = await getListPosts(listId, req.authUser!.id);
+      return res.json(listPosts);
+    } catch (err) {
+      console.error('[Lists] Timeline error:', err);
+      return res.status(500).json({ error: 'Failed to load list posts.' });
+    }
+  });
+
+  // --- CREATOR ANALYTICS & IDENTITY VERIFICATION ---
+
+  app.get('/api/analytics/me', requireAuth, async (req, res) => {
+    try {
+      const analytics = await getCreatorAnalytics(req.authUser!.id);
+      return res.json(analytics);
+    } catch (err) {
+      console.error('[Analytics] Error:', err);
+      return res.status(500).json({ error: 'Failed to load creator analytics.' });
+    }
+  });
+
+  app.get('/api/verification/me', requireAuth, async (req, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(verificationRequests)
+        .where(eq(verificationRequests.userId, req.authUser!.id))
+        .orderBy(desc(verificationRequests.createdAt))
+        .limit(5);
+      return res.json(
+        rows.map((r) => ({
+          id: String(r.id),
+          badgeType: r.badgeType,
+          category: r.category,
+          reason: r.reason,
+          status: r.status,
+          createdAt: r.createdAt.toISOString(),
+        }))
+      );
+    } catch (err) {
+      console.error('[Verification] My error:', err);
+      return res.status(500).json({ error: 'Failed to load verification requests.' });
+    }
+  });
+
+  app.post('/api/verification/request', requireAuth, postLimiter, async (req, res) => {
+    const parsed = verificationRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid verification application.' });
+    }
+
+    try {
+      const [pending] = await db
+        .select({ id: verificationRequests.id })
+        .from(verificationRequests)
+        .where(and(eq(verificationRequests.userId, req.authUser!.id), eq(verificationRequests.status, 'pending')))
+        .limit(1);
+
+      if (pending) {
+        return res.status(409).json({ error: 'You already have a pending verification request under review.' });
+      }
+
+      const [created] = await db
+        .insert(verificationRequests)
+        .values({
+          userId: req.authUser!.id,
+          badgeType: parsed.data.badgeType,
+          category: parsed.data.category,
+          reason: parsed.data.reason,
+          status: 'pending',
+        })
+        .returning();
+
+      return res.status(201).json({
+        id: String(created.id),
+        badgeType: created.badgeType,
+        category: created.category,
+        reason: created.reason,
+        status: created.status,
+        createdAt: created.createdAt.toISOString(),
+      });
+    } catch (err) {
+      console.error('[Verification] Request error:', err);
+      return res.status(500).json({ error: 'Failed to submit verification request.' });
+    }
+  });
+
   // --- ADMIN PANEL ROUTES (RBAC GATED) ---
 
   app.get('/api/admin/overview', requireAdmin, async (_req, res) => {
@@ -1387,13 +2055,25 @@ async function startServer() {
       return res.status(400).json({ error: 'Invalid user moderation update.' });
     }
 
-    // Prevent admins from banning themselves
     if (targetId === req.authUser!.id && (parsed.data.isBanned || parsed.data.isSuspended)) {
       return res.status(400).json({ error: 'You cannot suspend or ban your own admin account.' });
     }
 
     try {
-      await db.update(users).set(parsed.data).where(eq(users.id, targetId));
+      const { badgeType, ...userFields } = parsed.data;
+      if (Object.keys(userFields).length > 0) {
+        await db.update(users).set(userFields).where(eq(users.id, targetId));
+      }
+      if (badgeType) {
+        await db.update(profiles).set({ badgeType }).where(eq(profiles.userId, targetId));
+      }
+      await logAdminAction({
+        actorId: req.authUser!.id,
+        action: 'UPDATE_USER',
+        targetType: 'user',
+        targetId,
+        details: JSON.stringify(parsed.data),
+      });
       const map = await getHydratedUsersByIds([targetId], req.authUser!.id, true);
       return res.json(map.get(targetId));
     } catch (err) {
@@ -1413,10 +2093,7 @@ async function startServer() {
         if (r.postId) postIds.push(r.postId);
       }
       const userMap = await getHydratedUsersByIds(userIds, req.authUser!.id, true);
-      const postRows =
-        postIds.length > 0
-          ? await db.select().from(posts).where(or(...postIds.map((pid) => eq(posts.id, pid))))
-          : [];
+      const postRows = postIds.length > 0 ? await db.select().from(posts).where(inArray(posts.id, postIds)) : [];
       const postMap = new Map(postRows.map((p) => [p.id, p]));
 
       return res.json(
@@ -1463,10 +2140,119 @@ async function startServer() {
         .where(eq(reports.id, reportId))
         .returning();
 
+      await logAdminAction({
+        actorId: req.authUser!.id,
+        action: parsed.data.removePost ? 'RESOLVE_REPORT_DELETE_POST' : 'UPDATE_REPORT',
+        targetType: 'report',
+        targetId: reportId,
+        details: `status=${parsed.data.status}`,
+      });
+
       return res.json({ id: String(updated.id), status: updated.status });
     } catch (err) {
       console.error('[Admin] Report patch error:', err);
       return res.status(500).json({ error: 'Failed to update report.' });
+    }
+  });
+
+  app.get('/api/admin/verifications', requireAdmin, async (req, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(verificationRequests)
+        .orderBy(desc(verificationRequests.createdAt))
+        .limit(100);
+      const userMap = await getHydratedUsersByIds(
+        rows.map((r) => r.userId),
+        req.authUser!.id,
+        true
+      );
+      return res.json(
+        rows.map((r) => ({
+          id: String(r.id),
+          userId: String(r.userId),
+          badgeType: r.badgeType,
+          category: r.category,
+          reason: r.reason,
+          status: r.status,
+          createdAt: r.createdAt.toISOString(),
+          user: userMap.get(r.userId) || null,
+        }))
+      );
+    } catch (err) {
+      console.error('[Admin] Verifications error:', err);
+      return res.status(500).json({ error: 'Failed to load verification queue.' });
+    }
+  });
+
+  app.patch('/api/admin/verifications/:id', requireAdmin, async (req, res) => {
+    const reqId = Number(req.params.id);
+    if (!Number.isFinite(reqId)) return res.status(400).json({ error: 'Invalid verification ID.' });
+
+    const parsed = adminVerificationPatchSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid verification status.' });
+
+    try {
+      const [verif] = await db
+        .select()
+        .from(verificationRequests)
+        .where(eq(verificationRequests.id, reqId))
+        .limit(1);
+      if (!verif) return res.status(404).json({ error: 'Verification request not found.' });
+
+      const finalBadge = parsed.data.badgeType || (verif.badgeType as 'blue' | 'gold' | 'silver');
+
+      await db
+        .update(verificationRequests)
+        .set({ status: parsed.data.status, badgeType: finalBadge, reviewedBy: req.authUser!.id })
+        .where(eq(verificationRequests.id, reqId));
+
+      if (parsed.data.status === 'approved') {
+        await db.update(users).set({ isVerified: true }).where(eq(users.id, verif.userId));
+        await db.update(profiles).set({ badgeType: finalBadge }).where(eq(profiles.userId, verif.userId));
+        await db.insert(notifications).values({
+          userId: verif.userId,
+          sourceUserId: req.authUser!.id,
+          type: 'system',
+          message: `approved your ${finalBadge} verified badge`,
+        });
+        broadcastRealtime('NOTIFICATION', { type: 'system' }, [verif.userId]);
+      }
+
+      await logAdminAction({
+        actorId: req.authUser!.id,
+        action: parsed.data.status === 'approved' ? 'APPROVE_VERIFICATION' : 'REJECT_VERIFICATION',
+        targetType: 'user',
+        targetId: verif.userId,
+        details: `badge=${finalBadge}`,
+      });
+
+      return res.json({ id: String(reqId), status: parsed.data.status, badgeType: finalBadge });
+    } catch (err) {
+      console.error('[Admin] Verification review error:', err);
+      return res.status(500).json({ error: 'Failed to review verification request.' });
+    }
+  });
+
+  app.get('/api/admin/audit-logs', requireAdmin, async (req, res) => {
+    try {
+      const rows = await db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(100);
+      const actorIds = rows.map((r) => r.actorId).filter((id): id is number => id !== null);
+      const actorMap = await getHydratedUsersByIds(actorIds, req.authUser!.id, true);
+      return res.json(
+        rows.map((r) => ({
+          id: String(r.id),
+          action: r.action,
+          targetType: r.targetType,
+          targetId: r.targetId,
+          details: r.details,
+          createdAt: r.createdAt.toISOString(),
+          actor: r.actorId ? actorMap.get(r.actorId) || null : null,
+        }))
+      );
+    } catch (err) {
+      console.error('[Admin] Audit logs error:', err);
+      return res.status(500).json({ error: 'Failed to load audit logs.' });
     }
   });
 
@@ -1477,6 +2263,9 @@ async function startServer() {
           id: posts.id,
           userId: posts.userId,
           content: posts.content,
+          quotedPostId: posts.quotedPostId,
+          impressions: posts.impressions,
+          editedAt: posts.editedAt,
           createdAt: posts.createdAt,
         })
         .from(posts)
@@ -1499,6 +2288,12 @@ async function startServer() {
     try {
       await db.update(posts).set({ deletedAt: new Date() }).where(eq(posts.id, postId));
       broadcastRealtime('POST_DELETED', { postId: String(postId) });
+      await logAdminAction({
+        actorId: req.authUser!.id,
+        action: 'DELETE_POST',
+        targetType: 'post',
+        targetId: postId,
+      });
       return res.json({ success: true, postId: String(postId) });
     } catch (err) {
       console.error('[Admin] Post delete error:', err);

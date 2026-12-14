@@ -1,9 +1,11 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useAuthStore } from '../store/useStore';
 import { apiFetch } from '../lib/api';
-import { Send, ArrowLeft, Users, MessageSquare, Hash } from 'lucide-react';
+import { sendRealtimeEvent } from '../hooks/useRealtimeSync';
+import { Send, ArrowLeft, Users, MessageSquare, Hash, Check, CheckCheck } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { safeAvatarSrc } from '../utils/avatarFallback';
+import VerifiedBadge from '../components/VerifiedBadge';
 import clsx from 'clsx';
 
 interface ChatUser {
@@ -11,6 +13,8 @@ interface ChatUser {
   name: string;
   username: string;
   avatar: string;
+  isVerified?: boolean;
+  badgeType?: 'blue' | 'gold' | 'silver';
 }
 
 interface GroupRoom {
@@ -25,12 +29,14 @@ interface ChatMessage {
   receiverId?: string | null;
   groupRoomId?: string | null;
   content: string;
+  readAt?: string | null;
   createdAt: string;
   sender?: ChatUser | null;
 }
 
 export default function Messages() {
   const user = useAuthStore((state) => state.user);
+  const onlineUserIds = useAuthStore((state) => state.onlineUserIds);
   const [tab, setTab] = useState<'direct' | 'groups'>('direct');
   const [directList, setDirectList] = useState<Array<{ user: ChatUser; lastMessage: ChatMessage | null }>>([]);
   const [groups, setGroups] = useState<GroupRoom[]>([]);
@@ -40,8 +46,11 @@ export default function Messages() {
   const [loading, setLoading] = useState(true);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [typingUserLabel, setTypingUserLabel] = useState<string | null>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
+  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const remoteTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,12 +72,11 @@ export default function Messages() {
     };
   }, []);
 
-  // Scroll to newest message
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+  }, [messages.length, typingUserLabel]);
 
-  // Listen for live WebSocket messages
+  // Listen for live WebSocket messages, typing indicators, and read receipts
   useEffect(() => {
     const onLiveMessage = (e: Event) => {
       const msg = (e as CustomEvent).detail as ChatMessage;
@@ -82,23 +90,71 @@ export default function Messages() {
           (msg.senderId === user?.id && msg.receiverId === activeDirect.id);
         if (matchesDirect) {
           setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+          if (msg.senderId === activeDirect.id) {
+            apiFetch(`/api/messages/${activeDirect.id}/read`, { method: 'POST' }).catch(() => {});
+          }
         }
       }
     };
 
+    const onTyping = (e: Event) => {
+      const detail = (e as CustomEvent).detail as {
+        userId: string;
+        receiverId?: string;
+        groupRoomId?: string;
+        isTyping: boolean;
+      };
+      if (!detail || detail.userId === user?.id) return;
+
+      const matchesCurrent =
+        (activeGroup && detail.groupRoomId === activeGroup.roomId) ||
+        (activeDirect && !detail.groupRoomId && detail.userId === activeDirect.id);
+
+      if (!matchesCurrent) return;
+
+      if (!detail.isTyping) {
+        setTypingUserLabel(null);
+        return;
+      }
+
+      const label = activeDirect ? `${activeDirect.name} is typing...` : 'Someone is typing...';
+      setTypingUserLabel(label);
+      if (remoteTypingTimerRef.current) clearTimeout(remoteTypingTimerRef.current);
+      remoteTypingTimerRef.current = setTimeout(() => setTypingUserLabel(null), 3500);
+    };
+
+    const onMessagesRead = (e: Event) => {
+      const detail = (e as CustomEvent).detail as { readerId: string; peerId: string; readAt: string };
+      if (!detail || !activeDirect) return;
+      if (detail.readerId === activeDirect.id && detail.peerId === user?.id) {
+        setMessages((prev) =>
+          prev.map((m) => (m.senderId === user?.id && !m.readAt ? { ...m, readAt: detail.readAt } : m))
+        );
+      }
+    };
+
     window.addEventListener('bellbird:message', onLiveMessage);
-    return () => window.removeEventListener('bellbird:message', onLiveMessage);
+    window.addEventListener('bellbird:typing', onTyping);
+    window.addEventListener('bellbird:messages-read', onMessagesRead);
+    return () => {
+      window.removeEventListener('bellbird:message', onLiveMessage);
+      window.removeEventListener('bellbird:typing', onTyping);
+      window.removeEventListener('bellbird:messages-read', onMessagesRead);
+      if (remoteTypingTimerRef.current) clearTimeout(remoteTypingTimerRef.current);
+    };
   }, [activeDirect, activeGroup, user?.id]);
 
   const openDirectChat = async (target: ChatUser) => {
     setActiveGroup(null);
     setActiveDirect(target);
+    setTypingUserLabel(null);
     try {
       const res = await apiFetch(`/api/messages/${target.id}`);
       if (res.ok) {
         const data = await res.json();
         setMessages(Array.isArray(data) ? data : []);
       }
+      apiFetch(`/api/messages/${target.id}/read`, { method: 'POST' }).catch(() => {});
     } catch {
       setMessages([]);
     }
@@ -107,6 +163,7 @@ export default function Messages() {
   const openGroupRoom = async (room: GroupRoom) => {
     setActiveDirect(null);
     setActiveGroup(room);
+    setTypingUserLabel(null);
     try {
       const res = await apiFetch(`/api/messages/group/${encodeURIComponent(room.roomId)}`);
       if (res.ok) {
@@ -118,10 +175,27 @@ export default function Messages() {
     }
   };
 
+  const emitTypingSignal = (isTyping: boolean) => {
+    if (activeGroup) {
+      sendRealtimeEvent({ type: 'TYPING', groupRoomId: activeGroup.roomId, isTyping });
+    } else if (activeDirect) {
+      sendRealtimeEvent({ type: 'TYPING', receiverId: activeDirect.id, isTyping });
+    }
+  };
+
+  const handleInputChange = (val: string) => {
+    setInput(val);
+    if (!activeDirect && !activeGroup) return;
+    emitTypingSignal(val.trim().length > 0);
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = setTimeout(() => emitTypingSignal(false), 2200);
+  };
+
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!input.trim() || sending || (!activeDirect && !activeGroup)) return;
     setSending(true);
+    emitTypingSignal(false);
 
     try {
       const payload = activeGroup
@@ -144,6 +218,7 @@ export default function Messages() {
   };
 
   const hasActiveThread = Boolean(activeDirect || activeGroup);
+  const isActiveDirectOnline = Boolean(activeDirect && onlineUserIds.includes(activeDirect.id));
 
   return (
     <div className="w-full bg-white dark:bg-slate-950 h-[calc(100vh-4rem)] md:h-screen flex flex-col md:flex-row relative transition-colors">
@@ -155,7 +230,14 @@ export default function Messages() {
         )}
       >
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
-          <h1 className="text-lg font-bold text-[#0A192F] dark:text-white">Messages</h1>
+          <div className="flex items-center justify-between">
+            <h1 className="text-lg font-bold text-[#0A192F] dark:text-white">Messages</h1>
+            {onlineUserIds.length > 0 && (
+              <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 tabular-nums">
+                {onlineUserIds.length} online
+              </span>
+            )}
+          </div>
           <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-xl text-xs font-bold">
             <button
               type="button"
@@ -203,40 +285,52 @@ export default function Messages() {
             directList.length === 0 ? (
               <p className="p-6 text-xs text-slate-500 text-center">No contacts available yet.</p>
             ) : (
-              directList.map((conv) => (
-                <button
-                  key={conv.user.id}
-                  type="button"
-                  onClick={() => openDirectChat(conv.user)}
-                  className={clsx(
-                    'w-full p-3.5 flex items-center gap-3 text-left transition-colors cursor-pointer',
-                    activeDirect?.id === conv.user.id
-                      ? 'bg-blue-50/70 dark:bg-blue-950/40'
-                      : 'hover:bg-slate-50 dark:hover:bg-slate-900'
-                  )}
-                >
-                  <img
-                    src={safeAvatarSrc(conv.user.avatar, conv.user.name)}
-                    className="w-10 h-10 rounded-full object-cover shrink-0 bg-slate-200 dark:bg-slate-800"
-                    alt={conv.user.name}
-                  />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex justify-between items-baseline gap-1">
-                      <span className="font-bold text-sm text-[#0A192F] dark:text-white truncate">
-                        {conv.user.name}
-                      </span>
-                      {conv.lastMessage && (
-                        <span className="text-[11px] text-slate-400 shrink-0 tabular-nums">
-                          {formatDistanceToNow(new Date(conv.lastMessage.createdAt), { addSuffix: false })}
-                        </span>
+              directList.map((conv) => {
+                const isOnline = onlineUserIds.includes(conv.user.id);
+                return (
+                  <button
+                    key={conv.user.id}
+                    type="button"
+                    onClick={() => openDirectChat(conv.user)}
+                    className={clsx(
+                      'w-full p-3.5 flex items-center gap-3 text-left transition-colors cursor-pointer',
+                      activeDirect?.id === conv.user.id
+                        ? 'bg-blue-50/70 dark:bg-blue-950/40'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-900'
+                    )}
+                  >
+                    <div className="relative shrink-0">
+                      <img
+                        src={safeAvatarSrc(conv.user.avatar, conv.user.name)}
+                        className="w-10 h-10 rounded-full object-cover bg-slate-200 dark:bg-slate-800"
+                        alt={conv.user.name}
+                      />
+                      {isOnline && (
+                        <span
+                          aria-label="Online"
+                          className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-950"
+                        />
                       )}
                     </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                      {conv.lastMessage ? conv.lastMessage.content : `@${conv.user.username}`}
-                    </p>
-                  </div>
-                </button>
-              ))
+                    <div className="flex-1 min-w-0">
+                      <div className="flex justify-between items-baseline gap-1">
+                        <span className="font-bold text-sm text-[#0A192F] dark:text-white truncate flex items-center gap-1">
+                          <span className="truncate">{conv.user.name}</span>
+                          <VerifiedBadge isVerified={conv.user.isVerified} badgeType={conv.user.badgeType} size={13} />
+                        </span>
+                        {conv.lastMessage && (
+                          <span className="text-[11px] text-slate-400 shrink-0 tabular-nums">
+                            {formatDistanceToNow(new Date(conv.lastMessage.createdAt), { addSuffix: false })}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        {conv.lastMessage ? conv.lastMessage.content : `@${conv.user.username}`}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })
             )
           ) : (
             groups.map((room) => (
@@ -281,6 +375,7 @@ export default function Messages() {
                 onClick={() => {
                   setActiveDirect(null);
                   setActiveGroup(null);
+                  setTypingUserLabel(null);
                 }}
                 aria-label="Back to conversations"
                 className="md:hidden p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full text-slate-600 dark:text-slate-300 cursor-pointer"
@@ -290,14 +385,30 @@ export default function Messages() {
 
               {activeDirect ? (
                 <>
-                  <img
-                    src={safeAvatarSrc(activeDirect.avatar, activeDirect.name)}
-                    className="w-9 h-9 rounded-full object-cover"
-                    alt={activeDirect.name}
-                  />
+                  <div className="relative">
+                    <img
+                      src={safeAvatarSrc(activeDirect.avatar, activeDirect.name)}
+                      className="w-9 h-9 rounded-full object-cover"
+                      alt={activeDirect.name}
+                    />
+                    {isActiveDirectOnline && (
+                      <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-950" />
+                    )}
+                  </div>
                   <div>
-                    <h2 className="font-bold text-sm text-[#0A192F] dark:text-white">{activeDirect.name}</h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">@{activeDirect.username}</p>
+                    <div className="flex items-center gap-1">
+                      <h2 className="font-bold text-sm text-[#0A192F] dark:text-white">{activeDirect.name}</h2>
+                      <VerifiedBadge isVerified={activeDirect.isVerified} badgeType={activeDirect.badgeType} size={13} />
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {typingUserLabel ? (
+                        <span className="text-[#1769FF] font-semibold">typing...</span>
+                      ) : isActiveDirectOnline ? (
+                        <span className="text-emerald-600 dark:text-emerald-400 font-medium">Online</span>
+                      ) : (
+                        `@${activeDirect.username}`
+                      )}
+                    </p>
                   </div>
                 </>
               ) : (
@@ -307,7 +418,13 @@ export default function Messages() {
                   </div>
                   <div>
                     <h2 className="font-bold text-sm text-[#0A192F] dark:text-white">{activeGroup?.name}</h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Community group room</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {typingUserLabel ? (
+                        <span className="text-[#1769FF] font-semibold">{typingUserLabel}</span>
+                      ) : (
+                        'Community group room'
+                      )}
+                    </p>
                   </div>
                 </>
               )}
@@ -338,12 +455,22 @@ export default function Messages() {
                       >
                         <p className="whitespace-pre-wrap break-words">{msg.content}</p>
                       </div>
-                      <span className="text-[10px] text-slate-400 mt-1 px-1 tabular-nums">
-                        {formatDistanceToNow(new Date(msg.createdAt), { addSuffix: true })}
+                      <span className="text-[10px] text-slate-400 mt-1 px-1 tabular-nums inline-flex items-center gap-1">
+                        <span>{formatDistanceToNow(new Date(msg.createdAt), { addSuffix: true })}</span>
+                        {isMine && !activeGroup && (
+                          msg.readAt ? (
+                            <CheckCheck size={12} className="text-[#1769FF]" aria-label="Read" />
+                          ) : (
+                            <Check size={12} className="text-slate-400" aria-label="Sent" />
+                          )
+                        )}
                       </span>
                     </div>
                   );
                 })
+              )}
+              {typingUserLabel && (
+                <div className="text-xs text-slate-400 italic px-1">{typingUserLabel}</div>
               )}
               <div ref={bottomRef} />
             </div>
@@ -353,7 +480,7 @@ export default function Messages() {
                 <input
                   type="text"
                   value={input}
-                  onChange={(e) => setInput(e.target.value)}
+                  onChange={(e) => handleInputChange(e.target.value)}
                   placeholder={activeGroup ? `Message #${activeGroup.name}` : `Message ${activeDirect?.name}`}
                   className="flex-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-full px-4 py-2.5 text-sm text-slate-900 dark:text-white focus:border-[#1769FF] focus:outline-none"
                 />
@@ -375,7 +502,7 @@ export default function Messages() {
             </div>
             <h2 className="text-lg font-bold text-[#0A192F] dark:text-white mb-1">Select a conversation</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs">
-              Chat 1-on-1 in Direct messages or join a real-time community room under Groups.
+              Chat 1-on-1 in Direct messages with live typing and read receipts, or join a real-time community room under Groups.
             </p>
           </div>
         )}

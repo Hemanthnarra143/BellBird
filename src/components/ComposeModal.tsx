@@ -1,15 +1,28 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Image as ImageIcon, Video, Globe, Sparkles, AlertCircle, Upload, Loader2 } from 'lucide-react';
+import { X, Image as ImageIcon, Video, Globe, Sparkles, AlertCircle, Upload, Loader2, Smile } from 'lucide-react';
+import { formatDistanceToNow } from 'date-fns';
 import { useAuthStore } from '../store/useStore';
 import { apiFetch } from '../lib/api';
 import { compressImage } from '../utils/imageUtils';
+import { safeAvatarSrc } from '../utils/avatarFallback';
+import VerifiedBadge from './VerifiedBadge';
 import { useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
 
 const MAX_CHARS = 500;
 
+const REACTION_GIF_OPTIONS = [
+  { slug: 'celebrate', label: 'Celebrate' },
+  { slug: 'applause', label: 'Bravo' },
+  { slug: 'fire', label: 'On Fire' },
+  { slug: 'mindblown', label: 'Next Level' },
+  { slug: 'shipit', label: 'Shipped' },
+  { slug: 'coffee', label: 'Coffee' },
+];
+
 export default function ComposeModal() {
   const isComposeOpen = useAuthStore((state) => state.isComposeOpen);
+  const quotedPostToCompose = useAuthStore((state) => state.quotedPostToCompose);
   const closeCompose = useAuthStore((state) => state.closeCompose);
   const triggerFeedRefresh = useAuthStore((state) => state.triggerFeedRefresh);
   const user = useAuthStore((state) => state.user);
@@ -17,9 +30,11 @@ export default function ComposeModal() {
 
   const [content, setContent] = useState('');
   const [mediaUrl, setMediaUrl] = useState('');
-  const [mediaType, setMediaType] = useState<'image' | 'video'>('image');
+  const [mediaType, setMediaType] = useState<'image' | 'video' | 'gif'>('image');
   const [showUrlInput, setShowUrlInput] = useState(false);
+  const [showGifPicker, setShowGifPicker] = useState(false);
   const [customUrlInput, setCustomUrlInput] = useState('');
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -36,7 +51,9 @@ export default function ComposeModal() {
       setMediaUrl('');
       setMediaType('image');
       setShowUrlInput(false);
+      setShowGifPicker(false);
       setCustomUrlInput('');
+      setUploadProgress(0);
       setError(null);
     }
   }, [isComposeOpen]);
@@ -57,10 +74,28 @@ export default function ComposeModal() {
       return;
     }
     setIsProcessing(true);
+    setUploadProgress(25);
     try {
-      const compressed = await compressImage(file, 1280, 1280, 0.85);
-      setMediaUrl(compressed);
-      setMediaType('image');
+      if (file.type === 'image/gif') {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onprogress = (ev) => {
+            if (ev.lengthComputable) setUploadProgress(Math.round((ev.loaded / ev.total) * 100));
+          };
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(new Error('Failed to read GIF file'));
+          reader.readAsDataURL(file);
+        });
+        setMediaUrl(dataUrl);
+        setMediaType('gif');
+      } else {
+        setUploadProgress(60);
+        const compressed = await compressImage(file, 1280, 1280, 0.85);
+        setUploadProgress(100);
+        setMediaUrl(compressed);
+        setMediaType('image');
+      }
+      setShowGifPicker(false);
     } catch (err: any) {
       setError(err?.message || 'Could not process image.');
     } finally {
@@ -82,15 +117,20 @@ export default function ComposeModal() {
       return;
     }
     setIsProcessing(true);
+    setUploadProgress(10);
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
+        reader.onprogress = (ev) => {
+          if (ev.lengthComputable) setUploadProgress(Math.round((ev.loaded / ev.total) * 100));
+        };
         reader.onload = () => resolve(String(reader.result));
         reader.onerror = () => reject(new Error('Failed to read video file'));
         reader.readAsDataURL(file);
       });
       setMediaUrl(dataUrl);
       setMediaType('video');
+      setShowGifPicker(false);
     } catch (err: any) {
       setError(err?.message || 'Could not load video.');
     } finally {
@@ -113,6 +153,7 @@ export default function ComposeModal() {
           content: content.trim(),
           mediaUrl: mediaUrl.trim() || null,
           mediaType,
+          quotedPostId: quotedPostToCompose?.id || null,
         }),
       });
 
@@ -143,7 +184,7 @@ export default function ComposeModal() {
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Create a new post"
+      aria-label={quotedPostToCompose ? 'Quote post' : 'Create a new post'}
       className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4 overflow-y-auto"
       onClick={closeCompose}
     >
@@ -167,7 +208,7 @@ export default function ComposeModal() {
           </button>
 
           <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider hidden sm:inline">
-            New Post
+            {quotedPostToCompose ? 'Quote Post' : 'New Post'}
           </span>
 
           <button
@@ -182,13 +223,11 @@ export default function ComposeModal() {
 
         {/* Body */}
         <div className="flex-1 p-4 sm:p-5 flex gap-3 overflow-y-auto">
-          {user?.avatar && (
-            <img
-              src={user.avatar}
-              alt={user.name}
-              className="w-10 h-10 rounded-full object-cover shrink-0 mt-1 bg-slate-200 dark:bg-slate-800"
-            />
-          )}
+          <img
+            src={safeAvatarSrc(user?.avatar, user?.name || 'You')}
+            alt={user?.name || 'You'}
+            className="w-10 h-10 rounded-full object-cover shrink-0 mt-1 bg-slate-200 dark:bg-slate-800"
+          />
 
           <div className="flex-1 min-w-0 flex flex-col">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1769FF] mb-2">
@@ -200,7 +239,11 @@ export default function ComposeModal() {
               ref={textareaRef}
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              placeholder="What's happening? Use #hashtags or @mentions..."
+              placeholder={
+                quotedPostToCompose
+                  ? 'Add your comment to this post...'
+                  : "What's happening? Use #hashtags or @mentions..."
+              }
               rows={4}
               maxLength={MAX_CHARS + 20}
               className="w-full text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 bg-transparent resize-none border-none focus:outline-none leading-relaxed"
@@ -214,9 +257,20 @@ export default function ComposeModal() {
             )}
 
             {isProcessing && (
-              <div className="flex items-center gap-2 text-xs text-[#1769FF] py-3">
-                <Loader2 size={16} className="animate-spin" />
-                <span>Preparing media attachment...</span>
+              <div className="py-3 space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-[#1769FF]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Loader2 size={14} className="animate-spin" />
+                    Preparing media attachment...
+                  </span>
+                  <span className="font-mono tabular-nums">{uploadProgress}%</span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-[#1769FF] transition-all duration-150"
+                    style={{ width: `${uploadProgress}%` }}
+                  />
+                </div>
               </div>
             )}
 
@@ -235,6 +289,73 @@ export default function ComposeModal() {
                 >
                   <X size={15} />
                 </button>
+              </div>
+            )}
+
+            {/* Embedded Quoted Post Preview */}
+            {quotedPostToCompose && (
+              <div className="mt-2 mb-3 rounded-2xl border border-slate-200 dark:border-slate-700 p-3.5 bg-slate-50/70 dark:bg-slate-950/60">
+                <div className="flex items-center gap-2 text-xs mb-1.5">
+                  <img
+                    src={safeAvatarSrc(quotedPostToCompose.author.avatar, quotedPostToCompose.author.name)}
+                    alt={quotedPostToCompose.author.name}
+                    className="w-5 h-5 rounded-full object-cover"
+                  />
+                  <span className="font-bold text-slate-900 dark:text-white truncate">
+                    {quotedPostToCompose.author.name}
+                  </span>
+                  <VerifiedBadge
+                    isVerified={quotedPostToCompose.author.isVerified}
+                    badgeType={quotedPostToCompose.author.badgeType}
+                    size={13}
+                  />
+                  <span className="text-slate-500 dark:text-slate-400 truncate">
+                    @{quotedPostToCompose.author.username}
+                  </span>
+                  <span className="text-slate-400">·</span>
+                  <span className="text-slate-400 shrink-0 tabular-nums">
+                    {formatDistanceToNow(new Date(quotedPostToCompose.createdAt), { addSuffix: false })}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-700 dark:text-slate-300 line-clamp-3 whitespace-pre-wrap">
+                  {quotedPostToCompose.content}
+                </p>
+              </div>
+            )}
+
+            {/* Reaction GIF Picker */}
+            {showGifPicker && (
+              <div className="mt-2 mb-3 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200">Pick a Reaction GIF</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowGifPicker(false)}
+                    className="text-xs text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {REACTION_GIF_OPTIONS.map((gif) => (
+                    <button
+                      key={gif.slug}
+                      type="button"
+                      onClick={() => {
+                        setMediaUrl(`/api/gifs/${gif.slug}.svg`);
+                        setMediaType('gif');
+                        setShowGifPicker(false);
+                      }}
+                      className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 hover:border-[#1769FF] transition-colors cursor-pointer"
+                    >
+                      <img
+                        src={`/api/gifs/${gif.slug}.svg`}
+                        alt={gif.label}
+                        className="w-full h-16 object-cover"
+                      />
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -290,7 +411,7 @@ export default function ComposeModal() {
               type="button"
               onClick={() => imageInputRef.current?.click()}
               aria-label="Upload image"
-              title="Upload photo from device"
+              title="Upload photo or GIF from device"
               className="p-2.5 rounded-full text-slate-600 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-[#1769FF] transition-colors cursor-pointer"
             >
               <ImageIcon size={19} />
@@ -303,6 +424,20 @@ export default function ComposeModal() {
               className="p-2.5 rounded-full text-slate-600 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-[#1769FF] transition-colors cursor-pointer"
             >
               <Video size={19} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowGifPicker((prev) => !prev)}
+              aria-label="Choose GIF"
+              title="Insert animated reaction GIF"
+              className={clsx(
+                'p-2.5 rounded-full transition-colors cursor-pointer',
+                showGifPicker
+                  ? 'bg-blue-50 dark:bg-blue-950/50 text-[#1769FF]'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-[#1769FF]'
+              )}
+            >
+              <Smile size={19} />
             </button>
             <button
               type="button"
@@ -331,7 +466,7 @@ export default function ComposeModal() {
               onClick={() => handleSubmit()}
               className="hidden sm:flex items-center justify-center px-6 py-2 bg-[#1769FF] hover:bg-blue-600 disabled:opacity-40 text-white rounded-full font-bold text-sm transition-all min-h-[40px] cursor-pointer"
             >
-              {isSubmitting ? 'Posting...' : 'Post'}
+              {isSubmitting ? 'Posting...' : quotedPostToCompose ? 'Quote Post' : 'Post'}
             </button>
           </div>
         </div>

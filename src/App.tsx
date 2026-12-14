@@ -11,6 +11,9 @@ import Messages from './pages/Messages';
 import Auth from './pages/Auth';
 import AdminPanel from './pages/AdminPanel';
 import Policies from './pages/Policies';
+import PostDetail from './pages/PostDetail';
+import Lists from './pages/Lists';
+import Analytics from './pages/Analytics';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
 
 function ScrollToTop() {
@@ -58,6 +61,9 @@ export default function App() {
           <Route index element={<Feed />} />
           <Route path="search" element={<Search />} />
           <Route path="bookmarks" element={<Bookmarks />} />
+          <Route path="lists" element={<Lists />} />
+          <Route path="analytics" element={<Analytics />} />
+          <Route path="post/:id" element={<PostDetail />} />
           <Route path="profile" element={<Profile />} />
           <Route path="profile/:id" element={<Profile />} />
           <Route path="notifications" element={<Notifications />} />

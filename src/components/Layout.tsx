@@ -16,6 +16,8 @@ import {
   Moon,
   ShieldAlert,
   TrendingUp,
+  List as ListIcon,
+  BarChart3,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { apiFetch } from '../lib/api';
@@ -23,6 +25,7 @@ import { useAuthStore } from '../store/useStore';
 import { useTranslationStore, SUPPORTED_LANGUAGES } from '../store/useTranslationStore';
 import ComposeModal from './ComposeModal';
 import TranslationModal from './TranslationModal';
+import VerifiedBadge from './VerifiedBadge';
 import { PWAInstallButton } from './PWAInstallButton';
 import { safeAvatarSrc } from '../utils/avatarFallback';
 import clsx from 'clsx';
@@ -40,6 +43,8 @@ interface SuggestedUser {
   username: string;
   name: string;
   avatar: string;
+  isVerified?: boolean;
+  badgeType?: 'blue' | 'gold' | 'silver';
   isFollowing?: boolean;
 }
 
@@ -109,7 +114,9 @@ export default function Layout() {
     { to: '/search', icon: Search, label: 'Search', badge: 0 },
     { to: '/notifications', icon: Bell, label: 'Alerts', badge: unreadNotifications },
     { to: '/messages', icon: Mail, label: 'Messages', badge: 0 },
+    { to: '/lists', icon: ListIcon, label: 'Lists', badge: 0 },
     { to: '/bookmarks', icon: Bookmark, label: 'Bookmarks', badge: bookmarks.length },
+    { to: '/analytics', icon: BarChart3, label: 'Analytics', badge: 0 },
     { to: `/profile/${user?.id || 'me'}`, icon: User, label: 'Profile', badge: 0 },
     ...(isAdmin ? [{ to: '/admin', icon: ShieldAlert, label: 'Admin', badge: 0 }] : []),
   ];
@@ -291,9 +298,10 @@ export default function Layout() {
                   <div className="flex-1 min-w-0">
                     <Link
                       to={`/profile/${person.id}`}
-                      className="font-bold text-sm text-[#0A192F] dark:text-slate-100 hover:underline block truncate"
+                      className="font-bold text-sm text-[#0A192F] dark:text-slate-100 hover:underline flex items-center gap-1 truncate"
                     >
-                      {person.name}
+                      <span className="truncate">{person.name}</span>
+                      <VerifiedBadge isVerified={person.isVerified} badgeType={person.badgeType} size={13} />
                     </Link>
                     <p className="text-xs text-slate-500 dark:text-slate-400 truncate">@{person.username}</p>
                   </div>

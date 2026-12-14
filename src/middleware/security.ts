@@ -185,7 +185,7 @@ const ALLOWED_VIDEO_DATA_PREFIXES = [
 
 export function validateMediaPayload(
   rawUrl: string | null | undefined,
-  mediaType: 'image' | 'video' = 'image'
+  mediaType: 'image' | 'video' | 'gif' = 'image'
 ): { valid: boolean; error?: string } {
   if (!rawUrl || !rawUrl.trim()) return { valid: true };
   const val = rawUrl.trim();
@@ -223,7 +223,7 @@ export function validateMediaPayload(
   return { valid: true };
 }
 
-// --- IN-MEMORY OTP STORE (Hashed codes with 5-minute TTL) ---
+// --- IN-MEMORY OTP & PASSWORD RESET STORE (Hashed codes with TTL) ---
 
 interface OtpEntry {
   hash: string;
@@ -233,37 +233,55 @@ interface OtpEntry {
 
 const otpStore = new Map<string, OtpEntry>();
 
-export function issueOtp(phone: string): { code: string; expiresInSeconds: number } {
-  const normalized = phone.replace(/[^\d+]/g, '');
+function issueScopedCode(scopeKey: string, ttlSeconds = 300): { code: string; expiresInSeconds: number } {
   const code = String(crypto.randomInt(100000, 999999));
-  const hash = crypto.createHash('sha256').update(`${normalized}:${code}`).digest('hex');
-  otpStore.set(normalized, {
+  const hash = crypto.createHash('sha256').update(`${scopeKey}:${code}`).digest('hex');
+  otpStore.set(scopeKey, {
     hash,
-    expiresAt: Date.now() + 5 * 60 * 1000,
+    expiresAt: Date.now() + ttlSeconds * 1000,
     attempts: 0,
   });
-  return { code, expiresInSeconds: 300 };
+  return { code, expiresInSeconds: ttlSeconds };
 }
 
-export function verifyOtpCode(phone: string, code: string): { ok: boolean; error?: string } {
-  const normalized = phone.replace(/[^\d+]/g, '');
-  const entry = otpStore.get(normalized);
+function verifyScopedCode(scopeKey: string, code: string): { ok: boolean; error?: string } {
+  const entry = otpStore.get(scopeKey);
   if (!entry) return { ok: false, error: 'No verification code found. Please request a new code.' };
   if (entry.expiresAt < Date.now()) {
-    otpStore.delete(normalized);
+    otpStore.delete(scopeKey);
     return { ok: false, error: 'Verification code expired. Please request a new code.' };
   }
   if (entry.attempts >= 5) {
-    otpStore.delete(normalized);
+    otpStore.delete(scopeKey);
     return { ok: false, error: 'Too many failed attempts. Please request a new code.' };
   }
 
   entry.attempts += 1;
-  const candidate = crypto.createHash('sha256').update(`${normalized}:${code.trim()}`).digest('hex');
+  const candidate = crypto.createHash('sha256').update(`${scopeKey}:${code.trim()}`).digest('hex');
   const match = crypto.timingSafeEqual(Buffer.from(candidate, 'hex'), Buffer.from(entry.hash, 'hex'));
   if (!match) {
     return { ok: false, error: 'Invalid verification code.' };
   }
-  otpStore.delete(normalized);
+  otpStore.delete(scopeKey);
   return { ok: true };
+}
+
+export function issueOtp(phone: string): { code: string; expiresInSeconds: number } {
+  const normalized = phone.replace(/[^\d+]/g, '');
+  return issueScopedCode(`phone:${normalized}`, 300);
+}
+
+export function verifyOtpCode(phone: string, code: string): { ok: boolean; error?: string } {
+  const normalized = phone.replace(/[^\d+]/g, '');
+  return verifyScopedCode(`phone:${normalized}`, code);
+}
+
+export function issueResetCode(email: string): { code: string; expiresInSeconds: number } {
+  const normalized = email.trim().toLowerCase();
+  return issueScopedCode(`reset:${normalized}`, 600);
+}
+
+export function verifyResetCode(email: string, code: string): { ok: boolean; error?: string } {
+  const normalized = email.trim().toLowerCase();
+  return verifyScopedCode(`reset:${normalized}`, code);
 }

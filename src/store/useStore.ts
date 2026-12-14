@@ -18,14 +18,35 @@ export interface User {
   following: number;
   isPremium?: boolean;
   isVerified?: boolean;
+  badgeType?: 'blue' | 'gold' | 'silver';
+  profileVisits?: number;
   isPrivate?: boolean;
   isSuspended?: boolean;
   isBanned?: boolean;
+  isFollowing?: boolean;
+  isBlocked?: boolean;
+  isMuted?: boolean;
   allowDMs?: boolean;
   twoFactor?: boolean;
   dataSaver?: boolean;
   reducedMotion?: boolean;
   fontSize?: 'small' | 'medium' | 'large';
+}
+
+export interface QuotedPostRef {
+  id: string;
+  authorId: string;
+  content: string;
+  image?: string | null;
+  createdAt: string;
+  author: {
+    id: string;
+    name: string;
+    username: string;
+    avatar: string;
+    isVerified?: boolean;
+    badgeType?: 'blue' | 'gold' | 'silver';
+  };
 }
 
 export type ThemeMode = 'light' | 'dark';
@@ -54,9 +75,11 @@ interface AuthState {
   authReady: boolean;
   theme: ThemeMode;
   isComposeOpen: boolean;
+  quotedPostToCompose: QuotedPostRef | null;
   newPostCount: number;
   unreadNotifications: number;
   bookmarks: string[];
+  onlineUserIds: string[];
   setAuthReady: (ready: boolean) => void;
   login: (user: User, token: string) => void;
   logout: () => void;
@@ -64,6 +87,7 @@ interface AuthState {
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   openCompose: () => void;
+  openQuoteCompose: (post: QuotedPostRef) => void;
   closeCompose: () => void;
   triggerFeedRefresh: () => void;
   setUnreadNotifications: (count: number) => void;
@@ -71,6 +95,7 @@ interface AuthState {
   setBookmarks: (ids: string[]) => void;
   toggleBookmark: (postId: string) => void;
   clearAllBookmarks: () => void;
+  setOnlineUserIds: (ids: string[]) => void;
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
@@ -79,9 +104,11 @@ export const useAuthStore = create<AuthState>((set) => ({
   authReady: false,
   theme: getInitialTheme(),
   isComposeOpen: false,
+  quotedPostToCompose: null,
   newPostCount: 0,
   unreadNotifications: 0,
   bookmarks: [],
+  onlineUserIds: [],
   setAuthReady: (ready) => set({ authReady: ready }),
   login: (user, token) => set({ user, token, authReady: true }),
   logout: () =>
@@ -89,6 +116,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       user: null,
       token: null,
       isComposeOpen: false,
+      quotedPostToCompose: null,
       bookmarks: [],
       unreadNotifications: 0,
     }),
@@ -120,8 +148,9 @@ export const useAuthStore = create<AuthState>((set) => ({
       }
       return { theme: next };
     }),
-  openCompose: () => set({ isComposeOpen: true }),
-  closeCompose: () => set({ isComposeOpen: false }),
+  openCompose: () => set({ isComposeOpen: true, quotedPostToCompose: null }),
+  openQuoteCompose: (post) => set({ isComposeOpen: true, quotedPostToCompose: post }),
+  closeCompose: () => set({ isComposeOpen: false, quotedPostToCompose: null }),
   triggerFeedRefresh: () => set((state) => ({ newPostCount: state.newPostCount + 1 })),
   setUnreadNotifications: (count) => set({ unreadNotifications: Math.max(0, count) }),
   incrementUnreadNotifications: () =>
@@ -137,4 +166,5 @@ export const useAuthStore = create<AuthState>((set) => ({
       };
     }),
   clearAllBookmarks: () => set({ bookmarks: [] }),
+  setOnlineUserIds: (ids) => set({ onlineUserIds: ids }),
 }));

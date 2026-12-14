@@ -4,18 +4,23 @@ import {
   Users,
   FileText,
   Flag,
-  CheckCircle2,
   Ban,
   Trash2,
   RefreshCw,
   AlertTriangle,
   MessageSquare,
   BarChart3,
+  BadgeCheck,
+  ClipboardList,
+  Sparkles,
+  Check,
+  X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useAuthStore } from '../store/useStore';
 import { formatDistanceToNow } from 'date-fns';
 import { safeAvatarSrc } from '../utils/avatarFallback';
+import VerifiedBadge from '../components/VerifiedBadge';
 import clsx from 'clsx';
 
 interface OverviewStats {
@@ -24,6 +29,8 @@ interface OverviewStats {
   openReports: number;
   totalComments: number;
   totalMessages: number;
+  pendingVerifications?: number;
+  activeStories?: number;
 }
 
 interface AdminUser {
@@ -32,10 +39,11 @@ interface AdminUser {
   name: string;
   email?: string;
   avatar: string;
-  role: string;
+  role: 'user' | 'moderator' | 'admin' | string;
   isSuspended: boolean;
   isBanned: boolean;
   isVerified: boolean;
+  badgeType?: 'blue' | 'gold' | 'silver';
   followers: number;
   createdAt: string;
 }
@@ -63,7 +71,38 @@ interface AdminPost {
   author: { name: string; username: string; avatar: string };
 }
 
-type AdminTab = 'overview' | 'reports' | 'users' | 'posts';
+interface AdminVerification {
+  id: string;
+  userId: string;
+  badgeType: 'blue' | 'gold' | 'silver';
+  category: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected' | string;
+  createdAt: string;
+  user: {
+    id: string;
+    name: string;
+    username: string;
+    avatar: string;
+    followers?: number;
+  } | null;
+}
+
+interface AuditLogEntry {
+  id: string;
+  action: string;
+  targetType: string;
+  targetId: number | null;
+  details: string | null;
+  createdAt: string;
+  actor: {
+    name: string;
+    username: string;
+    avatar: string;
+  } | null;
+}
+
+type AdminTab = 'overview' | 'reports' | 'verifications' | 'users' | 'posts' | 'audit';
 
 export default function AdminPanel() {
   const user = useAuthStore((state) => state.user);
@@ -72,6 +111,8 @@ export default function AdminPanel() {
   const [usersList, setUsersList] = useState<AdminUser[]>([]);
   const [reportsList, setReportsList] = useState<AdminReport[]>([]);
   const [postsList, setPostsList] = useState<AdminPost[]>([]);
+  const [verificationsList, setVerificationsList] = useState<AdminVerification[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -84,16 +125,20 @@ export default function AdminPanel() {
     }
     setLoading(true);
     try {
-      const [ovRes, uRes, rRes, pRes] = await Promise.all([
+      const [ovRes, uRes, rRes, pRes, vRes, aRes] = await Promise.all([
         apiFetch('/api/admin/overview'),
         apiFetch('/api/admin/users'),
         apiFetch('/api/admin/reports'),
         apiFetch('/api/admin/posts'),
+        apiFetch('/api/admin/verifications'),
+        apiFetch('/api/admin/audit-logs'),
       ]);
       if (ovRes.ok) setOverview(await ovRes.json());
       if (uRes.ok) setUsersList(await uRes.json());
       if (rRes.ok) setReportsList(await rRes.json());
       if (pRes.ok) setPostsList(await pRes.json());
+      if (vRes.ok) setVerificationsList(await vRes.json());
+      if (aRes.ok) setAuditLogs(await aRes.json());
     } finally {
       setLoading(false);
     }
@@ -108,6 +153,11 @@ export default function AdminPanel() {
     setTimeout(() => setFeedback(null), 2500);
   };
 
+  const refreshAudit = async () => {
+    const res = await apiFetch('/api/admin/audit-logs');
+    if (res.ok) setAuditLogs(await res.json());
+  };
+
   const handleUpdateUser = async (targetId: string, patch: Partial<AdminUser>) => {
     const res = await apiFetch(`/api/admin/users/${targetId}`, {
       method: 'PATCH',
@@ -117,6 +167,7 @@ export default function AdminPanel() {
       const updated = await res.json();
       setUsersList((prev) => prev.map((u) => (u.id === targetId ? { ...u, ...updated } : u)));
       showToast('Account status updated.');
+      refreshAudit();
     }
   };
 
@@ -135,6 +186,50 @@ export default function AdminPanel() {
       }
       setOverview((prev) => (prev ? { ...prev, openReports: Math.max(0, prev.openReports - 1) } : prev));
       showToast(removePost ? 'Report resolved and post removed.' : `Report marked as ${status}.`);
+      refreshAudit();
+    }
+  };
+
+  const handleReviewVerification = async (
+    reqId: string,
+    status: 'approved' | 'rejected',
+    badgeType?: 'blue' | 'gold' | 'silver'
+  ) => {
+    const res = await apiFetch(`/api/admin/verifications/${reqId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, ...(badgeType ? { badgeType } : {}) }),
+    });
+    if (res.ok) {
+      const updated = await res.json();
+      const targetReq = verificationsList.find((v) => v.id === reqId);
+      setVerificationsList((prev) =>
+        prev.map((v) =>
+          v.id === reqId ? { ...v, status: updated.status, badgeType: updated.badgeType || v.badgeType } : v
+        )
+      );
+      if (status === 'approved' && targetReq) {
+        setUsersList((prev) =>
+          prev.map((u) =>
+            u.id === targetReq.userId
+              ? { ...u, isVerified: true, badgeType: updated.badgeType || targetReq.badgeType }
+              : u
+          )
+        );
+      }
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              pendingVerifications: Math.max(0, (prev.pendingVerifications || 0) - 1),
+            }
+          : prev
+      );
+      showToast(
+        status === 'approved'
+          ? `Approved ${updated.badgeType || badgeType || 'blue'} verification badge.`
+          : 'Verification request declined.'
+      );
+      refreshAudit();
     }
   };
 
@@ -144,6 +239,7 @@ export default function AdminPanel() {
       setPostsList((prev) => prev.filter((p) => p.id !== postId));
       setOverview((prev) => (prev ? { ...prev, totalPosts: Math.max(0, prev.totalPosts - 1) } : prev));
       showToast('Post removed from feed.');
+      refreshAudit();
     }
   };
 
@@ -162,8 +258,10 @@ export default function AdminPanel() {
   const tabs: Array<{ id: AdminTab; label: string; icon: React.ElementType; count?: number }> = [
     { id: 'overview', label: 'Overview', icon: BarChart3 },
     { id: 'reports', label: 'Reports', icon: Flag, count: overview?.openReports },
+    { id: 'verifications', label: 'Verifications', icon: BadgeCheck, count: overview?.pendingVerifications },
     { id: 'users', label: 'Users', icon: Users, count: overview?.totalUsers },
     { id: 'posts', label: 'Posts', icon: FileText, count: overview?.totalPosts },
+    { id: 'audit', label: 'Audit log', icon: ClipboardList, count: auditLogs.length },
   ];
 
   return (
@@ -175,7 +273,7 @@ export default function AdminPanel() {
             <span>Admin &amp; Moderation</span>
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Users, content safety queue, and community oversight
+            Users, identity verification, safety queue, and audit trail
           </p>
         </div>
 
@@ -203,7 +301,7 @@ export default function AdminPanel() {
             type="button"
             onClick={() => setActiveTab(t.id)}
             className={clsx(
-              'px-4 py-3 text-xs font-bold flex items-center gap-1.5 relative whitespace-nowrap transition-colors cursor-pointer',
+              'px-3.5 py-3 text-xs font-bold flex items-center gap-1.5 relative whitespace-nowrap transition-colors cursor-pointer',
               activeTab === t.id
                 ? 'text-[#1769FF]'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -224,7 +322,7 @@ export default function AdminPanel() {
       <div className="p-4 sm:p-5">
         {loading && !overview ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 animate-pulse">
-            {[1, 2, 3, 4, 5].map((i) => (
+            {[1, 2, 3, 4, 5, 6].map((i) => (
               <div key={i} className="h-20 rounded-xl bg-slate-100 dark:bg-slate-900" />
             ))}
           </div>
@@ -235,8 +333,9 @@ export default function AdminPanel() {
                 { label: 'Total users', value: overview.totalUsers, icon: Users },
                 { label: 'Active posts', value: overview.totalPosts, icon: FileText },
                 { label: 'Open reports', value: overview.openReports, icon: Flag },
-                { label: 'Comments', value: overview.totalComments, icon: MessageSquare },
-                { label: 'Messages', value: overview.totalMessages, icon: MessageSquare },
+                { label: 'Pending badges', value: overview.pendingVerifications ?? 0, icon: BadgeCheck },
+                { label: 'Active 24h stories', value: overview.activeStories ?? 0, icon: Sparkles },
+                { label: 'Comments & DMs', value: overview.totalComments + overview.totalMessages, icon: MessageSquare },
               ].map((stat) => (
                 <div
                   key={stat.label}
@@ -254,9 +353,9 @@ export default function AdminPanel() {
             </div>
 
             <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 text-xs text-slate-600 dark:text-slate-400 space-y-1.5">
-              <p className="font-bold text-slate-900 dark:text-white text-sm">Moderation workflow</p>
+              <p className="font-bold text-slate-900 dark:text-white text-sm">Platform governance</p>
               <p>
-                Review incoming reports in the Reports tab to remove policy-violating posts or dismiss false flags. Use the Users tab to suspend or ban abusive accounts while preserving audit trails.
+                Every verification review, role change, suspension, and content removal is logged chronologically in the Audit log tab for accountability.
               </p>
             </div>
           </div>
@@ -344,6 +443,88 @@ export default function AdminPanel() {
               ))}
             </div>
           )
+        ) : activeTab === 'verifications' ? (
+          verificationsList.length === 0 ? (
+            <div className="p-10 text-center text-slate-500 dark:text-slate-400 text-xs">
+              No identity verification applications submitted yet.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {verificationsList.map((v) => (
+                <div
+                  key={v.id}
+                  className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={safeAvatarSrc(v.user?.avatar, v.user?.name || 'Member')}
+                        alt={v.user?.name || 'Member'}
+                        className="w-10 h-10 rounded-full object-cover"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-sm text-[#0A192F] dark:text-white truncate">
+                            {v.user?.name || `User #${v.userId}`}
+                          </span>
+                          <VerifiedBadge isVerified badgeType={v.badgeType} size={14} />
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          @{v.user?.username || 'member'} · {v.category} · Requested {v.badgeType} badge ·{' '}
+                          {formatDistanceToNow(new Date(v.createdAt), { addSuffix: true })}
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={clsx(
+                        'font-mono text-[11px] font-semibold uppercase shrink-0',
+                        v.status === 'pending'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : v.status === 'approved'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-red-500'
+                      )}
+                    >
+                      {v.status}
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 rounded-lg p-3 leading-relaxed">
+                    {v.reason}
+                  </p>
+
+                  {v.status === 'pending' && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(['blue', 'gold', 'silver'] as const).map((tier) => (
+                        <button
+                          key={tier}
+                          type="button"
+                          onClick={() => handleReviewVerification(v.id, 'approved', tier)}
+                          className={clsx(
+                            'px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer transition-colors',
+                            tier === v.badgeType
+                              ? 'bg-[#1769FF] hover:bg-blue-600 text-white'
+                              : 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-[#1769FF]'
+                          )}
+                        >
+                          <Check size={13} />
+                          <span>Approve {tier}</span>
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => handleReviewVerification(v.id, 'rejected')}
+                        className="px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <X size={13} />
+                        <span>Decline</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )
         ) : activeTab === 'users' ? (
           <div className="divide-y divide-slate-200/80 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
             {usersList.map((u) => (
@@ -356,7 +537,7 @@ export default function AdminPanel() {
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="font-bold text-sm text-[#0A192F] dark:text-white truncate">{u.name}</span>
-                      {u.isVerified && <CheckCircle2 size={13} className="text-[#1769FF]" />}
+                      <VerifiedBadge isVerified={u.isVerified} badgeType={u.badgeType} size={13} />
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                       @{u.username} · {u.role}
@@ -367,7 +548,32 @@ export default function AdminPanel() {
                 </div>
 
                 {u.id !== user?.id && (
-                  <div className="flex items-center gap-1.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <select
+                      aria-label={`Role for ${u.username}`}
+                      value={u.role}
+                      onChange={(e) => handleUpdateUser(u.id, { role: e.target.value })}
+                      className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                    >
+                      <option value="user">User</option>
+                      <option value="moderator">Moderator</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                    <select
+                      aria-label={`Badge color for ${u.username}`}
+                      value={u.badgeType || 'blue'}
+                      onChange={(e) =>
+                        handleUpdateUser(u.id, {
+                          isVerified: true,
+                          badgeType: e.target.value as 'blue' | 'gold' | 'silver',
+                        })
+                      }
+                      className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                    >
+                      <option value="blue">Blue badge</option>
+                      <option value="gold">Gold badge</option>
+                      <option value="silver">Silver badge</option>
+                    </select>
                     <button
                       type="button"
                       onClick={() => handleUpdateUser(u.id, { isVerified: !u.isVerified })}
@@ -395,7 +601,7 @@ export default function AdminPanel() {
               </div>
             ))}
           </div>
-        ) : (
+        ) : activeTab === 'posts' ? (
           <div className="space-y-3">
             {postsList.map((p) => (
               <div
@@ -419,6 +625,38 @@ export default function AdminPanel() {
                 >
                   <Trash2 size={16} />
                 </button>
+              </div>
+            ))}
+          </div>
+        ) : auditLogs.length === 0 ? (
+          <div className="p-10 text-center text-slate-500 dark:text-slate-400 text-xs">
+            No administrative actions recorded yet.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200/80 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            {auditLogs.map((entry) => (
+              <div
+                key={entry.id}
+                className="p-3.5 bg-white dark:bg-slate-900 flex items-start justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#0A192F] dark:text-white">
+                    <span className="font-mono text-[#1769FF]">{entry.action}</span>{' '}
+                    <span className="font-normal text-slate-500 dark:text-slate-400">
+                      on {entry.targetType}
+                      {entry.targetId !== null ? ` #${entry.targetId}` : ''}
+                    </span>
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    By {entry.actor ? `${entry.actor.name} (@${entry.actor.username})` : 'System'} ·{' '}
+                    {formatDistanceToNow(new Date(entry.createdAt), { addSuffix: true })}
+                  </p>
+                  {entry.details && (
+                    <p className="text-[11px] font-mono text-slate-600 dark:text-slate-300 mt-1 break-all">
+                      {entry.details}
+                    </p>
+                  )}
+                </div>
               </div>
             ))}
           </div>

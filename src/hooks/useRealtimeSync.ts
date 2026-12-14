@@ -4,10 +4,25 @@ import { auth } from '../lib/firebase';
 import { apiFetch, getActiveAuthToken } from '../lib/api';
 import { useAuthStore } from '../store/useStore';
 
+let activeSocket: WebSocket | null = null;
+
+export function sendRealtimeEvent(payload: Record<string, unknown>): boolean {
+  if (activeSocket && activeSocket.readyState === WebSocket.OPEN) {
+    try {
+      activeSocket.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 /**
  * 1. Hydrates Firebase Auth sessions on mount and syncs profile + bookmarks.
  * 2. Maintains a live WebSocket (/ws) connection with exponential backoff for
- *    real-time profile updates, feed posts, direct/group chat, and notifications.
+ *    real-time profile updates, feed posts, direct/group chat, presence, typing,
+ *    read receipts, stories, and notifications.
  */
 export function useRealtimeSync() {
   const user = useAuthStore((state) => state.user);
@@ -18,6 +33,7 @@ export function useRealtimeSync() {
   const setBookmarks = useAuthStore((state) => state.setBookmarks);
   const setUnreadNotifications = useAuthStore((state) => state.setUnreadNotifications);
   const incrementUnreadNotifications = useAuthStore((state) => state.incrementUnreadNotifications);
+  const setOnlineUserIds = useAuthStore((state) => state.setOnlineUserIds);
 
   // Sync Firebase Auth session across reloads
   useEffect(() => {
@@ -90,6 +106,7 @@ export function useRealtimeSync() {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsUrl = `${protocol}//${window.location.host}/ws`;
         ws = new WebSocket(wsUrl);
+        activeSocket = ws;
 
         ws.onopen = async () => {
           attempt = 0;
@@ -105,7 +122,11 @@ export function useRealtimeSync() {
             const { event, data } = payload || {};
             if (!event) return;
 
-            if (event === 'USER_UPDATED' && data) {
+            if (event === 'CONNECTED' && Array.isArray(data?.onlineUserIds)) {
+              setOnlineUserIds(data.onlineUserIds);
+            } else if (event === 'PRESENCE_UPDATE' && Array.isArray(data?.onlineUserIds)) {
+              setOnlineUserIds(data.onlineUserIds);
+            } else if (event === 'USER_UPDATED' && data) {
               const current = useAuthStore.getState().user;
               if (current && (data.id === current.id || data.username === current.username)) {
                 updateUser(data);
@@ -113,13 +134,21 @@ export function useRealtimeSync() {
               window.dispatchEvent(new CustomEvent('bellbird:user-updated', { detail: data }));
             } else if (event === 'NEW_POST' && data) {
               window.dispatchEvent(new CustomEvent('bellbird:new-post', { detail: data }));
+            } else if (event === 'POST_UPDATED' && data) {
+              window.dispatchEvent(new CustomEvent('bellbird:post-updated', { detail: data }));
             } else if (event === 'POST_DELETED' && data) {
               window.dispatchEvent(new CustomEvent('bellbird:post-deleted', { detail: data }));
+            } else if (event === 'STORY_CREATED' && data) {
+              window.dispatchEvent(new CustomEvent('bellbird:story-created', { detail: data }));
             } else if (event === 'NOTIFICATION' && data) {
               incrementUnreadNotifications();
               window.dispatchEvent(new CustomEvent('bellbird:notification', { detail: data }));
             } else if (event === 'MESSAGE' && data) {
               window.dispatchEvent(new CustomEvent('bellbird:message', { detail: data }));
+            } else if (event === 'TYPING' && data) {
+              window.dispatchEvent(new CustomEvent('bellbird:typing', { detail: data }));
+            } else if (event === 'MESSAGES_READ' && data) {
+              window.dispatchEvent(new CustomEvent('bellbird:messages-read', { detail: data }));
             }
           } catch {
             // ignore malformed message
@@ -127,6 +156,7 @@ export function useRealtimeSync() {
         };
 
         ws.onclose = () => {
+          if (activeSocket === ws) activeSocket = null;
           if (closed) return;
           const delay = Math.min(30000, 1500 * Math.pow(1.6, attempt));
           attempt += 1;
@@ -148,7 +178,10 @@ export function useRealtimeSync() {
     return () => {
       closed = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (ws) ws.close();
+      if (ws) {
+        if (activeSocket === ws) activeSocket = null;
+        ws.close();
+      }
     };
-  }, [user?.id, token, updateUser, incrementUnreadNotifications]);
+  }, [user?.id, token, updateUser, incrementUnreadNotifications, setOnlineUserIds]);
 }

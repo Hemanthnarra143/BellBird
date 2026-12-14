@@ -47,6 +47,8 @@ export const profiles = pgTable('profiles', {
   coverImage: text('cover_image'),
   location: text('location'),
   website: text('website'),
+  badgeType: text('badge_type').notNull().default('blue'), // 'blue' | 'gold' | 'silver'
+  profileVisits: integer('profile_visits').notNull().default(0),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -59,6 +61,9 @@ export const posts = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     content: text('content').notNull(),
     parentPostId: integer('parent_post_id'),
+    quotedPostId: integer('quoted_post_id'),
+    impressions: integer('impressions').notNull().default(1),
+    editedAt: timestamp('edited_at', { withTimezone: true }),
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -76,7 +81,7 @@ export const postMedia = pgTable(
       .notNull()
       .references(() => posts.id, { onDelete: 'cascade' }),
     mediaUrl: text('media_url').notNull(),
-    mediaType: text('media_type').notNull().default('image'), // 'image' | 'video'
+    mediaType: text('media_type').notNull().default('image'), // 'image' | 'video' | 'gif'
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index('post_media_post_id_idx').on(table.postId)]
@@ -126,6 +131,7 @@ export const comments = pgTable(
     postId: integer('post_id')
       .notNull()
       .references(() => posts.id, { onDelete: 'cascade' }),
+    parentCommentId: integer('parent_comment_id'),
     content: text('content').notNull(),
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -204,7 +210,7 @@ export const notifications = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     sourceUserId: integer('source_user_id').references(() => users.id, { onDelete: 'set null' }),
-    type: text('type').notNull(), // 'like' | 'comment' | 'follow' | 'mention' | 'repost' | 'system'
+    type: text('type').notNull(), // 'like' | 'comment' | 'follow' | 'mention' | 'repost' | 'quote' | 'system'
     postId: integer('post_id').references(() => posts.id, { onDelete: 'set null' }),
     message: text('message'),
     isRead: boolean('is_read').notNull().default(false),
@@ -227,6 +233,7 @@ export const messages = pgTable(
     groupRoomId: text('group_room_id'),
     groupName: text('group_name'),
     content: text('content').notNull(),
+    readAt: timestamp('read_at', { withTimezone: true }),
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -278,6 +285,116 @@ export const blocks = pgTable(
   ]
 );
 
+// --- 24-HOUR STORIES ---
+
+export const stories = pgTable(
+  'stories',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    mediaUrl: text('media_url'),
+    mediaType: text('media_type').notNull().default('text'), // 'text' | 'image' | 'video'
+    caption: text('caption').notNull().default(''),
+    bgColor: text('bg_color').notNull().default('#1769FF'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('stories_user_id_idx').on(table.userId),
+    index('stories_expires_at_idx').on(table.expiresAt),
+  ]
+);
+
+export const storyViews = pgTable(
+  'story_views',
+  {
+    storyId: integer('story_id')
+      .notNull()
+      .references(() => stories.id, { onDelete: 'cascade' }),
+    viewerId: integer('viewer_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    reaction: text('reaction'),
+    viewedAt: timestamp('viewed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.storyId, table.viewerId] }),
+    index('story_views_story_id_idx').on(table.storyId),
+  ]
+);
+
+// --- CUSTOM USER LISTS ---
+
+export const lists = pgTable(
+  'lists',
+  {
+    id: serial('id').primaryKey(),
+    ownerId: integer('owner_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    isPrivate: boolean('is_private').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('lists_owner_id_idx').on(table.ownerId)]
+);
+
+export const listMembers = pgTable(
+  'list_members',
+  {
+    listId: integer('list_id')
+      .notNull()
+      .references(() => lists.id, { onDelete: 'cascade' }),
+    memberId: integer('member_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.listId, table.memberId] }),
+    index('list_members_list_id_idx').on(table.listId),
+  ]
+);
+
+// --- VERIFICATION REQUESTS & ADMIN AUDIT LOGS ---
+
+export const verificationRequests = pgTable(
+  'verification_requests',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    badgeType: text('badge_type').notNull().default('blue'), // 'blue' | 'gold' | 'silver'
+    category: text('category').notNull().default('Creator'),
+    reason: text('reason').notNull(),
+    status: text('status').notNull().default('pending'), // 'pending' | 'approved' | 'rejected'
+    reviewedBy: integer('reviewed_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('verification_requests_status_idx').on(table.status),
+    index('verification_requests_user_id_idx').on(table.userId),
+  ]
+);
+
+export const auditLogs = pgTable(
+  'audit_logs',
+  {
+    id: serial('id').primaryKey(),
+    actorId: integer('actor_id').references(() => users.id, { onDelete: 'set null' }),
+    action: text('action').notNull(),
+    targetType: text('target_type').notNull(),
+    targetId: text('target_id'),
+    details: text('details'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('audit_logs_created_at_idx').on(table.createdAt)]
+);
+
 // --- DRIZZLE RELATIONS ---
 
 export const usersRelations = relations(users, ({ one, many }) => ({
@@ -290,6 +407,8 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   likes: many(likes),
   reposts: many(reposts),
   bookmarks: many(bookmarks),
+  stories: many(stories),
+  lists: many(lists),
 }));
 
 export const profilesRelations = relations(profiles, ({ one }) => ({

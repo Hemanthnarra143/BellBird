@@ -9,7 +9,6 @@ import {
   Link as LinkIcon,
   Calendar,
   Settings,
-  CheckCircle2,
   Pencil,
   Camera,
   Globe,
@@ -17,15 +16,20 @@ import {
   Lock,
   Unlock,
   Ban,
+  VolumeX,
   Flag,
   Bookmark,
   ShieldAlert,
+  BarChart3,
+  List as ListIcon,
+  X,
 } from 'lucide-react';
 import PostCard, { Post } from '../components/PostCard';
 import ProfileSettingsModal, { SettingsTab } from '../components/ProfileSettingsModal';
 import EditProfileModal from '../components/EditProfileModal';
 import ChangeAvatarModal from '../components/ChangeAvatarModal';
 import TranslationHeaderWidget from '../components/TranslationHeaderWidget';
+import VerifiedBadge from '../components/VerifiedBadge';
 import { safeAvatarSrc } from '../utils/avatarFallback';
 import clsx from 'clsx';
 
@@ -60,6 +64,9 @@ export default function Profile() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('privacy');
   const [isEditProfileOpen, setIsEditProfileOpen] = useState(false);
   const [isChangeAvatarOpen, setIsChangeAvatarOpen] = useState(false);
+  const [followListModal, setFollowListModal] = useState<'followers' | 'following' | null>(null);
+  const [followListUsers, setFollowListUsers] = useState<any[]>([]);
+  const [followListLoading, setFollowListLoading] = useState(false);
 
   const { isRealtimeActive, targetLanguage, translateText } = useTranslationStore();
   const [translatedBio, setTranslatedBio] = useState<string | null>(null);
@@ -211,6 +218,42 @@ export default function Profile() {
     }
   };
 
+  const handleMuteToggle = async () => {
+    if (!profile?.id) return;
+    const res = await apiFetch(`/api/users/${profile.id}/mute`, { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json();
+      setProfile((prev: any) => ({ ...prev, isMuted: data.muted }));
+      setActionMsg(data.muted ? `Muted @${profile.username}` : `Unmuted @${profile.username}`);
+      setTimeout(() => setActionMsg(null), 2600);
+    }
+  };
+
+  const openFollowModal = async (kind: 'followers' | 'following') => {
+    if (!profile?.id) return;
+    setFollowListModal(kind);
+    setFollowListLoading(true);
+    try {
+      const res = await apiFetch(`/api/users/${encodeURIComponent(profile.id)}/${kind}`);
+      if (res.ok) {
+        const list = await res.json();
+        setFollowListUsers(Array.isArray(list) ? list : []);
+      } else {
+        setFollowListUsers([]);
+      }
+    } finally {
+      setFollowListLoading(false);
+    }
+  };
+
+  const handleModalUserFollowToggle = async (targetUserId: string) => {
+    const res = await apiFetch(`/api/users/${targetUserId}/follow`, { method: 'POST' });
+    if (res.ok) {
+      const updated = await res.json();
+      setFollowListUsers((prev) => prev.map((u) => (u.id === targetUserId ? { ...u, ...updated } : u)));
+    }
+  };
+
   const handleReportUser = async () => {
     if (!profile?.id) return;
     const res = await apiFetch('/api/reports', {
@@ -269,7 +312,7 @@ export default function Profile() {
           <div>
             <div className="flex items-center gap-1.5">
               <h1 className="text-lg font-bold text-[#0A192F] dark:text-white">{profile.name}</h1>
-              {profile.isVerified && <CheckCircle2 size={16} className="text-[#1769FF]" />}
+              <VerifiedBadge isVerified={profile.isVerified} badgeType={profile.badgeType} size={16} />
               {profile.isPrivate && <Lock size={14} className="text-slate-400" />}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">{posts.length} posts</p>
@@ -390,6 +433,14 @@ export default function Profile() {
                   </button>
                   <button
                     type="button"
+                    onClick={handleMuteToggle}
+                    className="px-3 py-2 rounded-full font-semibold border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:text-[#1769FF] hover:border-[#1769FF] flex items-center gap-1 cursor-pointer"
+                  >
+                    <VolumeX size={13} />
+                    <span>{profile.isMuted ? 'Unmute' : 'Mute'}</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleBlockToggle}
                     className="px-3 py-2 rounded-full font-semibold border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:text-red-600 hover:border-red-300 flex items-center gap-1 cursor-pointer"
                   >
@@ -412,7 +463,7 @@ export default function Profile() {
           <div className="mt-3">
             <div className="flex items-center gap-1.5">
               <h2 className="text-xl font-bold text-[#0A192F] dark:text-white">{profile.name}</h2>
-              {profile.isVerified && <CheckCircle2 size={18} className="text-[#1769FF]" />}
+              <VerifiedBadge isVerified={profile.isVerified} badgeType={profile.badgeType} size={18} />
             </div>
             <p className="text-slate-500 dark:text-slate-400 text-sm">@{profile.username}</p>
           </div>
@@ -472,20 +523,36 @@ export default function Profile() {
             </span>
           </div>
 
-          {/* Follower counts */}
+          {/* Clickable Follower / Following counts */}
           <div className="flex gap-5 mt-3.5 text-sm">
-            <span>
+            <button
+              type="button"
+              onClick={() => openFollowModal('following')}
+              className="hover:underline cursor-pointer"
+            >
               <strong className="text-[#0A192F] dark:text-white tabular-nums">{profile.following}</strong>{' '}
               <span className="text-slate-500 dark:text-slate-400">Following</span>
-            </span>
-            <span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openFollowModal('followers')}
+              className="hover:underline cursor-pointer"
+            >
               <strong className="text-[#0A192F] dark:text-white tabular-nums">{profile.followers}</strong>{' '}
               <span className="text-slate-500 dark:text-slate-400">Followers</span>
-            </span>
+            </button>
           </div>
 
           {isOwnProfile && (
-            <div className="flex items-center gap-3 mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs font-semibold">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs font-semibold">
+              <Link to="/analytics" className="text-[#1769FF] hover:underline inline-flex items-center gap-1">
+                <BarChart3 size={13} /> Analytics
+              </Link>
+              <span className="text-slate-300 dark:text-slate-700">·</span>
+              <Link to="/lists" className="text-[#1769FF] hover:underline inline-flex items-center gap-1">
+                <ListIcon size={13} /> Lists
+              </Link>
+              <span className="text-slate-300 dark:text-slate-700">·</span>
               <Link to="/bookmarks" className="text-[#1769FF] hover:underline inline-flex items-center gap-1">
                 <Bookmark size={13} /> Bookmarks
               </Link>
@@ -568,6 +635,86 @@ export default function Profile() {
         onClose={() => setIsChangeAvatarOpen(false)}
         onAvatarUpdated={(newAvatarUrl) => setProfile((prev: any) => ({ ...prev, avatar: newAvatarUrl }))}
       />
+
+      {/* Followers / Following List Modal */}
+      {followListModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={followListModal === 'followers' ? 'Followers' : 'Following'}
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setFollowListModal(null)}
+        >
+          <div
+            className="w-full max-w-md max-h-[75vh] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#0A192F] dark:text-white capitalize">
+                {profile.name} · {followListModal}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setFollowListModal(null)}
+                className="p-1.5 rounded-full text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X size={17} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+              {followListLoading ? (
+                <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+                  <Loader2 size={15} className="animate-spin text-[#1769FF]" />
+                  <span>Loading accounts...</span>
+                </div>
+              ) : followListUsers.length === 0 ? (
+                <p className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No accounts to show yet.
+                </p>
+              ) : (
+                followListUsers.map((person) => (
+                  <div key={person.id} className="px-4 py-3 flex items-center justify-between gap-3">
+                    <Link
+                      to={`/profile/${person.id}`}
+                      onClick={() => setFollowListModal(null)}
+                      className="flex items-center gap-2.5 min-w-0"
+                    >
+                      <img
+                        src={safeAvatarSrc(person.avatar, person.name)}
+                        alt={person.name}
+                        className="w-9 h-9 rounded-full object-cover shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1 text-xs font-bold text-slate-900 dark:text-white truncate">
+                          <span className="truncate">{person.name}</span>
+                          <VerifiedBadge isVerified={person.isVerified} badgeType={person.badgeType} size={13} />
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          @{person.username}
+                        </p>
+                      </div>
+                    </Link>
+                    {currentUser && person.id !== currentUser.id && (
+                      <button
+                        type="button"
+                        onClick={() => handleModalUserFollowToggle(person.id)}
+                        className={clsx(
+                          'px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer shrink-0',
+                          person.isFollowing
+                            ? 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                            : 'bg-[#1769FF] text-white hover:bg-blue-600'
+                        )}
+                      >
+                        {person.isFollowing ? 'Following' : 'Follow'}
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

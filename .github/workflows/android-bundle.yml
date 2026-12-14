@@ -4,17 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       host_url:
-        description: 'Live web app URL (leave default to use your Cloud Run URL)'
+        description: 'Live web app URL (default: https://bellbird.ai.studio)'
         required: false
-        default: 'https://ais-pre-vscdkehkqshnmwpqrnadce-394318060282.asia-east1.run.app'
+        default: 'https://bellbird.ai.studio'
       version_code:
         description: 'Android versionCode (leave blank to auto-increment)'
         required: false
         default: ''
       version_name:
-        description: 'Android versionName (e.g. 1.0.1)'
+        description: 'Android versionName (e.g. 1.0.2)'
         required: false
-        default: '1.0.1'
+        default: '1.0.2'
   push:
     branches:
       - main
@@ -78,13 +78,13 @@ jobs:
 
       - name: Build Signed Android App Bundle (.aab) with Gradle (targetSdk 35)
         run: |
-          TARGET_URL="${{ github.event.inputs.host_url || 'https://ais-pre-vscdkehkqshnmwpqrnadce-394318060282.asia-east1.run.app' }}"
+          TARGET_URL="${{ github.event.inputs.host_url || 'https://bellbird.ai.studio' }}"
           DOMAIN=$(echo "$TARGET_URL" | sed -e 's|^[^/]*//||' -e 's|/.*$||')
           VER_CODE="${{ github.event.inputs.version_code }}"
           if [ -z "$VER_CODE" ]; then
-            VER_CODE=$(( ${{ github.run_number }} + 1 ))
+            VER_CODE=$(( ${{ github.run_number }} + 2 ))
           fi
-          VER_NAME="${{ github.event.inputs.version_name || '1.0.1' }}"
+          VER_NAME="${{ github.event.inputs.version_name || '1.0.2' }}"
 
           echo "Building com.bellbird.myapp v${VER_NAME} (versionCode ${VER_CODE}) for host ${DOMAIN}"
 

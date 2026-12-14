@@ -1,21 +1,39 @@
 # ==============================================================================
-# BellBird - Hostinger Apache / LiteSpeed Web Server Configuration
+# BellBird - Apache / LiteSpeed (Hostinger) Configuration
 # ==============================================================================
 
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteBase /
 
-  # 1. Ensure trailing slashes are handled cleanly
+  # 1. Always allow .well-known (Digital Asset Links for Google Play App Links)
+  RewriteRule ^\.well-known/ - [L]
+
+  # 2. Ensure index.html is served directly
   RewriteRule ^index\.html$ - [L]
 
-  # 2. Do not rewrite if the requested file or directory physically exists
+  # 3. Do not rewrite if the requested file or directory physically exists
   RewriteCond %{REQUEST_FILENAME} -f [OR]
   RewriteCond %{REQUEST_FILENAME} -d
   RewriteRule ^ - [L]
 
-  # 3. Fallback all other client-side routes (SPA) to index.html
+  # 4. Fallback all other client-side routes (SPA) to index.html
   RewriteRule . /index.html [L]
+</IfModule>
+
+# Ensure assetlinks.json is ALWAYS served with Content-Type: application/json
+<Files "assetlinks.json">
+  ForceType application/json
+  <IfModule mod_headers.c>
+    Header set Content-Type "application/json"
+    Header set Access-Control-Allow-Origin "*"
+    Header set Cache-Control "public, max-age=300"
+  </IfModule>
+</Files>
+
+<IfModule mod_mime.c>
+  AddType application/json .json
+  AddType application/manifest+json .webmanifest
 </IfModule>
 
 # ==============================================================================

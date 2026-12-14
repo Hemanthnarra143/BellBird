@@ -1583,30 +1583,47 @@ async function startServer() {
 
   // --- GOOGLE PLAY TWA & APP LINKS VERIFICATION ENDPOINTS ---
   app.get('/.well-known/assetlinks.json', (_req, res) => {
-    const assetLinksPath = path.resolve(process.cwd(), 'public', '.well-known', 'assetlinks.json');
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    const candidates = [
+      path.resolve(process.cwd(), 'public', '.well-known', 'assetlinks.json'),
+      path.resolve(process.cwd(), 'dist', '.well-known', 'assetlinks.json'),
+    ];
+    res.setHeader('Content-Type', 'application/json');
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'public, max-age=300');
-    if (fs.existsSync(assetLinksPath)) {
-      try {
-        const raw = fs.readFileSync(assetLinksPath, 'utf8');
-        return res.status(200).send(raw);
-      } catch {
-        // Fall through to inline Digital Asset Links JSON
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        try {
+          const raw = fs.readFileSync(candidate, 'utf8');
+          return res.status(200).end(raw);
+        } catch {
+          // Try next candidate
+        }
       }
     }
-    return res.status(200).json([
-      {
-        relation: ['delegate_permission/common.handle_all_urls'],
-        target: {
-          namespace: 'android_app',
-          package_name: 'com.bellbird.myapp',
-          sha256_cert_fingerprints: [
-            '2B:13:6C:5A:11:C4:1B:99:83:6C:BD:6C:51:9C:59:D0:D9:0C:8A:66:81:26:E2:B6:6B:7A:3D:4D:6F:84:C6:E9',
-          ],
-        },
-      },
-    ]);
+    return res.status(200).end(
+      JSON.stringify(
+        [
+          {
+            relation: [
+              'delegate_permission/common.handle_all_urls',
+              'delegate_permission/common.get_login_creds',
+            ],
+            target: {
+              namespace: 'android_app',
+              package_name: 'com.bellbird.myapp',
+              sha256_cert_fingerprints: [
+                '2B:13:6C:5A:11:C4:1B:99:83:6C:BD:6C:51:9C:59:D0:D9:0C:8A:66:81:26:E2:B6:6B:7A:3D:4D:6F:84:C6:E9',
+                'A4:03:0B:92:8B:A5:E4:66:3A:79:0D:FC:89:14:C8:BA:F7:C0:85:02:68:65:56:CE:DA:42:6B:65:8E:0B:07:01',
+                '8C:E5:3D:3C:E5:03:6A:C4:F0:49:C8:7E:A6:1A:F5:18:D5:A5:8C:0E:97:16:0D:1E:A9:A5:B2:9C:FD:1F:10:8F',
+                '08:16:56:F4:39:29:D3:93:BA:51:39:95:30:44:91:3B:21:E4:EB:AE:EF:A8:E5:28:AA:42:69:45:1B:4C:24:EE',
+              ],
+            },
+          },
+        ],
+        null,
+        2
+      )
+    );
   });
 
   app.get('/manifest.json', (_req, res) => {

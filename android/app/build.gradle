@@ -4,15 +4,15 @@ plugins {
 
 def appHost = project.hasProperty('APP_HOST')
         ? project.property('APP_HOST').toString().replaceFirst('^https?://', '').replaceFirst('/.*$', '')
-        : 'ais-pre-vscdkehkqshnmwpqrnadce-394318060282.asia-east1.run.app'
+        : 'bellbird.ai.studio'
 
 def appVersionCode = project.hasProperty('APP_VERSION_CODE')
         ? project.property('APP_VERSION_CODE').toString().toInteger()
-        : 2
+        : 3
 
 def appVersionName = project.hasProperty('APP_VERSION_NAME')
         ? project.property('APP_VERSION_NAME').toString()
-        : '1.0.1'
+        : '1.0.2'
 
 android {
     namespace 'com.bellbird.myapp'
@@ -26,7 +26,7 @@ android {
         versionName appVersionName
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
-        resValue "string", "asset_statements", "[{\"relation\":[\"delegate_permission/common.handle_all_urls\"],\"target\":{\"namespace\":\"web\",\"site\":\"https://${appHost}\"}}]"
+        resValue "string", "asset_statements", "[{\"relation\":[\"delegate_permission/common.handle_all_urls\",\"delegate_permission/common.get_login_creds\"],\"target\":{\"namespace\":\"web\",\"site\":\"https://${appHost}\"}}]"
         manifestPlaceholders = [
             hostName: appHost,
             defaultUrl: "https://${appHost}/",

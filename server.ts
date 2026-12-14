@@ -1581,15 +1581,21 @@ async function startServer() {
     }
   });
 
-  // --- GOOGLE PLAY TWA & PWA VERIFICATION ENDPOINTS ---
+  // --- GOOGLE PLAY TWA & APP LINKS VERIFICATION ENDPOINTS ---
   app.get('/.well-known/assetlinks.json', (_req, res) => {
     const assetLinksPath = path.resolve(process.cwd(), 'public', '.well-known', 'assetlinks.json');
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'public, max-age=300');
     if (fs.existsSync(assetLinksPath)) {
-      return res.sendFile(assetLinksPath);
+      try {
+        const raw = fs.readFileSync(assetLinksPath, 'utf8');
+        return res.status(200).send(raw);
+      } catch {
+        // Fall through to inline Digital Asset Links JSON
+      }
     }
-    return res.json([
+    return res.status(200).json([
       {
         relation: ['delegate_permission/common.handle_all_urls'],
         target: {

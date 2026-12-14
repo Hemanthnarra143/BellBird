@@ -1,8 +1,9 @@
+import crypto from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { eq, sql } from 'drizzle-orm';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { db } from '../db/index.ts';
-import { users, profiles } from '../db/schema.ts';
+import { users, profiles, userSessions } from '../db/schema.ts';
 import { verifyLocalToken } from './security.ts';
 
 const INITIAL_ADMIN_EMAIL = 'vanaraspices@gmail.com';
@@ -13,17 +14,49 @@ export interface AuthUser {
   username: string;
   email: string;
   role: string;
+  accountStatus: string;
   isSuspended: boolean;
   isBanned: boolean;
   isVerified: boolean;
   isPrivate: boolean;
+  sessionId?: number | null;
 }
 
 declare global {
   namespace Express {
     interface Request {
       authUser?: AuthUser | null;
+      requestId?: string;
     }
+  }
+}
+
+export function hashSessionToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+export async function recordUserSession(params: {
+  userId: number;
+  token: string;
+  device?: string;
+  ttlSeconds?: number;
+}): Promise<number | null> {
+  try {
+    const tokenHash = hashSessionToken(params.token);
+    const expiresAt = new Date(Date.now() + (params.ttlSeconds ?? 60 * 60 * 24 * 7) * 1000);
+    const [row] = await db
+      .insert(userSessions)
+      .values({
+        userId: params.userId,
+        tokenHash,
+        device: (params.device || 'Web browser').slice(0, 120),
+        expiresAt,
+      })
+      .onConflictDoNothing()
+      .returning({ id: userSessions.id });
+    return row?.id ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -48,7 +81,6 @@ async function upsertFirebaseUser(decoded: {
   const displayName = decoded.name || email.split('@')[0].replace(/[._-]+/g, ' ') || 'BellBird Member';
   const shouldBeAdmin = email === INITIAL_ADMIN_EMAIL;
 
-  // Look up existing user by uid or email
   const existing = await db
     .select()
     .from(users)
@@ -68,6 +100,7 @@ async function upsertFirebaseUser(decoded: {
       username: u.username,
       email: u.email,
       role: u.role,
+      accountStatus: u.accountStatus || 'active',
       isSuspended: u.isSuspended,
       isBanned: u.isBanned,
       isVerified: u.isVerified,
@@ -75,7 +108,6 @@ async function upsertFirebaseUser(decoded: {
     };
   }
 
-  // Check if email exists (link Firebase UID to existing email account)
   const byEmail = await db
     .select()
     .from(users)
@@ -95,6 +127,7 @@ async function upsertFirebaseUser(decoded: {
       username: u.username,
       email: u.email,
       role: nextRole,
+      accountStatus: u.accountStatus || 'active',
       isSuspended: u.isSuspended,
       isBanned: u.isBanned,
       isVerified: shouldBeAdmin || u.isVerified,
@@ -102,7 +135,6 @@ async function upsertFirebaseUser(decoded: {
     };
   }
 
-  // Generate unique handle
   let baseHandle = email
     .split('@')[0]
     .toLowerCase()
@@ -125,6 +157,7 @@ async function upsertFirebaseUser(decoded: {
       email,
       provider: 'google',
       role: shouldBeAdmin ? 'admin' : 'user',
+      accountStatus: 'active',
       isVerified: shouldBeAdmin,
     })
     .onConflictDoUpdate({
@@ -151,6 +184,7 @@ async function upsertFirebaseUser(decoded: {
     username: created.username,
     email: created.email,
     role: created.role,
+    accountStatus: created.accountStatus || 'active',
     isSuspended: created.isSuspended,
     isBanned: created.isBanned,
     isVerified: created.isVerified,
@@ -161,22 +195,43 @@ async function upsertFirebaseUser(decoded: {
 export async function resolveTokenToUser(rawToken: string | undefined): Promise<AuthUser | null> {
   if (!rawToken) return null;
 
-  // 1. Local HMAC-SHA256 signed token
+  // 1. Local HMAC-SHA256 signed token with session revocation check
   if (rawToken.startsWith('bb.')) {
     const local = verifyLocalToken(rawToken);
     if (!local) return null;
+
+    const tokenHash = hashSessionToken(rawToken);
+    const [session] = await db
+      .select()
+      .from(userSessions)
+      .where(eq(userSessions.tokenHash, tokenHash))
+      .limit(1);
+
+    if (session) {
+      if (session.revokedAt || session.expiresAt.getTime() < Date.now()) {
+        return null;
+      }
+      db.update(userSessions)
+        .set({ lastSeenAt: new Date() })
+        .where(eq(userSessions.id, session.id))
+        .catch(() => {});
+    }
+
     const [u] = await db.select().from(users).where(eq(users.id, local.userId)).limit(1);
-    if (!u || u.deletedAt) return null;
+    if (!u || u.deletedAt || u.accountStatus === 'deactivated') return null;
+
     return {
       id: u.id,
       uid: u.uid,
       username: u.username,
       email: u.email,
       role: u.role,
+      accountStatus: u.accountStatus || 'active',
       isSuspended: u.isSuspended,
       isBanned: u.isBanned,
       isVerified: u.isVerified,
       isPrivate: u.isPrivate,
+      sessionId: session?.id ?? null,
     };
   }
 
@@ -194,7 +249,7 @@ export async function resolveTokenToUser(rawToken: string | undefined): Promise<
   }
 }
 
-function extractBearer(req: Request): string | undefined {
+export function extractBearer(req: Request): string | undefined {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) return undefined;
   return header.slice(7).trim();
@@ -215,26 +270,46 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     const token = extractBearer(req);
     const user = await resolveTokenToUser(token);
     if (!user) {
-      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+      return res.status(401).json({
+        code: 'UNAUTHENTICATED',
+        error: 'Authentication required. Please sign in.',
+        requestId: req.requestId,
+      });
     }
     if (user.isBanned) {
-      return res.status(403).json({ error: 'This account has been banned for violating community guidelines.' });
+      return res.status(403).json({
+        code: 'ACCOUNT_BANNED',
+        error: 'This account has been banned for violating community guidelines.',
+        requestId: req.requestId,
+      });
     }
     if (user.isSuspended && req.method !== 'GET') {
-      return res.status(403).json({ error: 'Your account is temporarily suspended from performing this action.' });
+      return res.status(403).json({
+        code: 'ACCOUNT_SUSPENDED',
+        error: 'Your account is temporarily suspended from performing this action.',
+        requestId: req.requestId,
+      });
     }
     req.authUser = user;
     return next();
   } catch (err) {
     console.error('[Auth] Verification failed:', err);
-    return res.status(401).json({ error: 'Invalid or expired session. Please sign in again.' });
+    return res.status(401).json({
+      code: 'INVALID_SESSION',
+      error: 'Invalid or expired session. Please sign in again.',
+      requestId: req.requestId,
+    });
   }
 }
 
 export async function requireAdmin(req: Request, res: Response, next: NextFunction) {
   return requireAuth(req, res, () => {
     if (!req.authUser || (req.authUser.role !== 'admin' && req.authUser.role !== 'moderator')) {
-      return res.status(403).json({ error: 'Administrator privileges required.' });
+      return res.status(403).json({
+        code: 'FORBIDDEN',
+        error: 'Administrator privileges required.',
+        requestId: req.requestId,
+      });
     }
     return next();
   });

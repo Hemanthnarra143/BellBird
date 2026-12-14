@@ -20,6 +20,9 @@ import {
   Check,
   CheckCircle2,
   CornerDownRight,
+  EyeOff,
+  Lock,
+  AtSign,
   X,
 } from 'lucide-react';
 import { useAuthStore } from '../store/useStore';
@@ -28,7 +31,7 @@ import { apiFetch } from '../lib/api';
 import { safeAvatarSrc } from '../utils/avatarFallback';
 import VerifiedBadge from './VerifiedBadge';
 import clsx from 'clsx';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 
 export interface QuotedPostPreview {
   id: string;
@@ -50,8 +53,9 @@ export interface QuotedPostPreview {
 export interface Post {
   id: string;
   content: string;
+  visibility?: 'public' | 'followers' | 'mentioned';
   image: string | null;
-  media?: Array<{ id: string; url: string; type: 'image' | 'video' | 'gif' }>;
+  media?: Array<{ id: string; url: string; type: 'image' | 'video' | 'gif'; altText?: string | null; sortOrder?: number }>;
   quotedPostId?: string | null;
   quotedPost?: QuotedPostPreview | null;
   likes: number;
@@ -99,6 +103,7 @@ interface PostCardProps {
   onEdit?: (updated: Post) => void;
   onBookmark?: (postId: string) => void;
   onAuthorBlocked?: (authorId: string) => void;
+  onNotInterested?: (postId: string) => void;
   defaultCommentsOpen?: boolean;
 }
 
@@ -118,12 +123,15 @@ export default function PostCard({
   onEdit,
   onBookmark,
   onAuthorBlocked,
+  onNotInterested,
   defaultCommentsOpen = false,
 }: PostCardProps) {
+  const navigate = useNavigate();
   const user = useAuthStore((state) => state.user);
   const bookmarks = useAuthStore((state) => state.bookmarks);
   const toggleBookmark = useAuthStore((state) => state.toggleBookmark);
   const openQuoteCompose = useAuthStore((state) => state.openQuoteCompose);
+  const [openAltId, setOpenAltId] = useState<string | null>(null);
 
   // Translation
   const { isRealtimeActive, targetLanguage, translateText } = useTranslationStore();
@@ -248,6 +256,10 @@ export default function PostCard({
 
   const handleBookmarkClick = async (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!user) {
+      navigate('/auth');
+      return;
+    }
     toggleBookmark(post.id);
     onBookmark?.(post.id);
     try {
@@ -344,6 +356,14 @@ export default function PostCard({
     });
     if (res.ok) {
       onAuthorBlocked?.(post.author.id);
+    }
+  };
+
+  const handleNotInterested = async () => {
+    setMenuOpen(false);
+    const res = await apiFetch(`/api/posts/${post.id}/not-interested`, { method: 'POST' });
+    if (res.ok) {
+      onNotInterested?.(post.id);
     }
   };
 
@@ -456,81 +476,98 @@ export default function PostCard({
               {localEditedAt && (
                 <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0">(edited)</span>
               )}
+              {post.visibility && post.visibility !== 'public' && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                  <span>·</span>
+                  {post.visibility === 'followers' ? <Lock size={11} /> : <AtSign size={11} />}
+                  <span>{post.visibility === 'followers' ? 'Followers' : 'Mentioned'}</span>
+                </span>
+              )}
             </div>
 
-            <div className="relative">
-              <button
-                type="button"
-                aria-label="Post options"
-                onClick={() => setMenuOpen((prev) => !prev)}
-                className="text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 rounded-full p-1.5 transition-colors cursor-pointer"
-              >
-                <MoreHorizontal size={18} />
-              </button>
-
-              {menuOpen && (
-                <div
-                  className="absolute right-0 mt-1 w-48 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg py-1 z-20 text-xs"
-                  onMouseLeave={() => setMenuOpen(false)}
+            {user && (
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label="Post options"
+                  onClick={() => setMenuOpen((prev) => !prev)}
+                  className="text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 rounded-full p-1.5 transition-colors cursor-pointer"
                 >
-                  {canEdit && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        setEditDraft(localContent);
-                        setIsEditing(true);
-                      }}
-                      className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      <Pencil size={14} className="text-[#1769FF]" />
-                      <span>Edit post</span>
-                    </button>
-                  )}
-                  {user && user.id !== post.author.id && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleMuteAuthor}
-                        className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        <VolumeX size={14} className="text-slate-500" />
-                        <span>Mute @{post.author.username}</span>
-                      </button>
+                  <MoreHorizontal size={18} />
+                </button>
+
+                {menuOpen && (
+                  <div
+                    className="absolute right-0 mt-1 w-48 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg py-1 z-20 text-xs"
+                    onMouseLeave={() => setMenuOpen(false)}
+                  >
+                    {canEdit && (
                       <button
                         type="button"
                         onClick={() => {
                           setMenuOpen(false);
-                          setReportOpen(true);
+                          setEditDraft(localContent);
+                          setIsEditing(true);
                         }}
                         className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                       >
-                        <Flag size={14} className="text-amber-500" />
-                        <span>Report post</span>
+                        <Pencil size={14} className="text-[#1769FF]" />
+                        <span>Edit post</span>
                       </button>
+                    )}
+                    {user.id !== post.author.id && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleNotInterested}
+                          className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <EyeOff size={14} className="text-slate-500" />
+                          <span>Not interested</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleMuteAuthor}
+                          className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <VolumeX size={14} className="text-slate-500" />
+                          <span>Mute @{post.author.username}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            setReportOpen(true);
+                          }}
+                          className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Flag size={14} className="text-amber-500" />
+                          <span>Report post</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleBlockAuthor}
+                          className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                        >
+                          <Ban size={14} />
+                          <span>Block @{post.author.username}</span>
+                        </button>
+                      </>
+                    )}
+                    {canDelete && (
                       <button
                         type="button"
-                        onClick={handleBlockAuthor}
+                        onClick={handleDeletePost}
                         className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                       >
-                        <Ban size={14} />
-                        <span>Block @{post.author.username}</span>
+                        <Trash2 size={14} />
+                        <span>Delete post</span>
                       </button>
-                    </>
-                  )}
-                  {canDelete && (
-                    <button
-                      type="button"
-                      onClick={handleDeletePost}
-                      className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                    >
-                      <Trash2 size={14} />
-                      <span>Delete post</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Body Text or Inline Edit Form */}
@@ -603,26 +640,72 @@ export default function PostCard({
             )}
           </div>
 
-          {/* Media Attachments */}
+          {/* Media Attachments (1 to 4 responsive grid with accessible ALT descriptions) */}
           {mediaList.length > 0 && (
-            <div className="mb-3 space-y-2">
-              {mediaList.map((m) => (
+            <div
+              className={clsx(
+                'mb-3 grid gap-1.5',
+                mediaList.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+              )}
+            >
+              {mediaList.map((m, idx) => (
                 <div
-                  key={m.id}
-                  className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900"
+                  key={m.id || idx}
+                  className={clsx(
+                    'relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900',
+                    mediaList.length === 3 && idx === 0 && 'row-span-2'
+                  )}
                 >
                   {m.type === 'video' ? (
                     <video src={m.url} controls preload="metadata" className="w-full max-h-96 bg-black" />
                   ) : (
-                    <img
-                      src={m.url}
-                      alt="Post attachment"
-                      loading="lazy"
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
-                      }}
-                      className="w-full h-auto object-cover max-h-96"
-                    />
+                    <>
+                      <img
+                        src={m.url}
+                        alt={m.altText || 'Post attachment'}
+                        loading="lazy"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                        className={clsx(
+                          'w-full object-cover',
+                          mediaList.length === 1 ? 'h-auto max-h-96' : 'h-48 sm:h-52'
+                        )}
+                      />
+                      {m.altText && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenAltId((prev) => (prev === m.id ? null : m.id));
+                            }}
+                            aria-label="Read image description"
+                            className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-black/75 hover:bg-black text-white text-[10px] font-bold tracking-wider uppercase cursor-pointer"
+                          >
+                            ALT
+                          </button>
+                          {openAltId === m.id && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="absolute inset-x-2 bottom-9 p-2.5 rounded-xl bg-black/85 text-white text-xs leading-relaxed shadow-lg"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <span>{m.altText}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setOpenAltId(null)}
+                                  aria-label="Close image description"
+                                  className="text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                                >
+                                  <X size={13} />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </>
                   )}
                 </div>
               ))}
@@ -692,7 +775,13 @@ export default function PostCard({
               <button
                 type="button"
                 aria-label="Repost or quote"
-                onClick={() => setRepostMenuOpen((prev) => !prev)}
+                onClick={() => {
+                  if (!user) {
+                    navigate('/auth');
+                    return;
+                  }
+                  setRepostMenuOpen((prev) => !prev);
+                }}
                 className={clsx(
                   'flex items-center gap-1 group transition-colors min-h-[40px] px-1.5 cursor-pointer',
                   isReposted ? 'text-emerald-600 dark:text-emerald-400' : 'hover:text-emerald-600 dark:hover:text-emerald-400'
@@ -745,7 +834,13 @@ export default function PostCard({
             <button
               type="button"
               aria-label={isLiked ? 'Unlike post' : 'Like post'}
-              onClick={() => onLike?.(post.id)}
+              onClick={() => {
+                if (!user) {
+                  navigate('/auth');
+                  return;
+                }
+                onLike?.(post.id);
+              }}
               className={clsx(
                 'flex items-center gap-1 group transition-colors min-h-[40px] px-1.5 cursor-pointer',
                 isLiked ? 'text-rose-500' : 'hover:text-rose-500'
@@ -814,25 +909,34 @@ export default function PostCard({
                 </div>
               )}
 
-              <form onSubmit={handlePostComment} className="flex gap-2">
-                <input
-                  type="text"
-                  value={commentText}
-                  onChange={(e) => setCommentText(e.target.value)}
-                  placeholder={replyingTo ? `Reply to @${replyingTo.author?.username || 'member'}...` : 'Write a reply...'}
-                  maxLength={500}
-                  className="flex-1 px-3.5 py-2 text-xs rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:border-[#1769FF] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={!commentText.trim() || commentSubmitting}
-                  aria-label="Send reply"
-                  className="px-3.5 py-2 rounded-xl bg-[#1769FF] hover:bg-blue-600 text-white text-xs font-bold disabled:opacity-40 transition-colors flex items-center gap-1 cursor-pointer"
-                >
-                  <Send size={13} />
-                  <span>Reply</span>
-                </button>
-              </form>
+              {user ? (
+                <form onSubmit={handlePostComment} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={commentText}
+                    onChange={(e) => setCommentText(e.target.value)}
+                    placeholder={replyingTo ? `Reply to @${replyingTo.author?.username || 'member'}...` : 'Write a reply...'}
+                    maxLength={500}
+                    className="flex-1 px-3.5 py-2 text-xs rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:border-[#1769FF] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!commentText.trim() || commentSubmitting}
+                    aria-label="Send reply"
+                    className="px-3.5 py-2 rounded-xl bg-[#1769FF] hover:bg-blue-600 text-white text-xs font-bold disabled:opacity-40 transition-colors flex items-center gap-1 cursor-pointer"
+                  >
+                    <Send size={13} />
+                    <span>Reply</span>
+                  </button>
+                </form>
+              ) : (
+                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs">
+                  <span className="text-slate-500 dark:text-slate-400">Sign in to join this conversation.</span>
+                  <Link to="/auth" className="font-bold text-[#1769FF] hover:underline">
+                    Sign in
+                  </Link>
+                </div>
+              )}
 
               {commentsLoading ? (
                 <p className="text-xs text-slate-400">Loading replies...</p>

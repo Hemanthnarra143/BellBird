@@ -1,11 +1,16 @@
-import { and, count, desc, eq, gt, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, ilike, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   users,
   profiles,
+  userSettings,
   posts,
   postMedia,
   followers,
+  followRequests,
+  mutedKeywords,
+  postFeedback,
+  userDataRequests,
   likes,
   comments,
   reposts,
@@ -22,6 +27,9 @@ import {
   listMembers,
   verificationRequests,
   auditLogs,
+  type PrivacySettingsJson,
+  type NotificationSettingsJson,
+  type AccessibilitySettingsJson,
 } from './schema.ts';
 
 export interface HydratedUser {
@@ -36,7 +44,10 @@ export interface HydratedUser {
   bio: string;
   location?: string | null;
   website?: string | null;
+  locale?: string;
+  timezone?: string;
   role: string;
+  accountStatus?: string;
   isPremium: boolean;
   isVerified: boolean;
   badgeType: 'blue' | 'gold' | 'silver';
@@ -47,9 +58,18 @@ export interface HydratedUser {
   followers: number;
   following: number;
   isFollowing: boolean;
+  hasPendingFollowRequest: boolean;
   isBlocked: boolean;
   isMuted: boolean;
   createdAt: string;
+}
+
+export interface HydratedMediaItem {
+  id: string;
+  url: string;
+  type: 'image' | 'video' | 'gif';
+  altText?: string | null;
+  sortOrder?: number;
 }
 
 export interface QuotedPostPreview {
@@ -57,7 +77,7 @@ export interface QuotedPostPreview {
   authorId: string;
   content: string;
   image: string | null;
-  media: Array<{ id: string; url: string; type: 'image' | 'video' | 'gif' }>;
+  media: HydratedMediaItem[];
   createdAt: string;
   author: HydratedUser;
 }
@@ -66,8 +86,9 @@ export interface HydratedPost {
   id: string;
   authorId: string;
   content: string;
+  visibility: 'public' | 'followers' | 'mentioned';
   image: string | null;
-  media: Array<{ id: string; url: string; type: 'image' | 'video' | 'gif' }>;
+  media: HydratedMediaItem[];
   quotedPostId: string | null;
   quotedPost: QuotedPostPreview | null;
   likes: number;
@@ -99,6 +120,33 @@ export interface HydratedStory {
   author: HydratedUser;
 }
 
+export const DEFAULT_PRIVACY_SETTINGS: PrivacySettingsJson = {
+  discoverable: true,
+  messageRequests: 'everyone',
+  whoCanReply: 'everyone',
+  allowMentions: true,
+  showPresence: true,
+};
+
+export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettingsJson = {
+  likes: true,
+  replies: true,
+  reposts: true,
+  quotes: true,
+  follows: true,
+  mentions: true,
+  messages: true,
+  quietHoursEnabled: false,
+  quietHoursStart: '22:00',
+  quietHoursEnd: '07:00',
+};
+
+export const DEFAULT_ACCESSIBILITY_SETTINGS: AccessibilitySettingsJson = {
+  reducedMotion: false,
+  highContrast: false,
+  fontScale: 'default',
+};
+
 function defaultAvatar(name: string): string {
   const initials = name
     .trim()
@@ -113,6 +161,11 @@ function defaultAvatar(name: string): string {
 function normalizeBadgeType(val?: string | null): 'blue' | 'gold' | 'silver' {
   if (val === 'gold' || val === 'silver') return val;
   return 'blue';
+}
+
+function normalizeVisibility(val?: string | null): 'public' | 'followers' | 'mentioned' {
+  if (val === 'followers' || val === 'mentioned') return val;
+  return 'public';
 }
 
 // --- USER HYDRATION ---
@@ -152,20 +205,34 @@ export async function getHydratedUsersByIds(
     const fwgMap = new Map(followingCounts.map((r) => [r.srcId, Number(r.total)]));
 
     let viewerFollowingSet = new Set<number>();
+    let viewerPendingReqSet = new Set<number>();
     let viewerBlockedSet = new Set<number>();
     let viewerMutedSet = new Set<number>();
 
     if (viewerId) {
-      const vf = await db
-        .select({ followingId: followers.followingId })
-        .from(followers)
-        .where(and(eq(followers.followerId, viewerId), inArray(followers.followingId, uniqueIds)));
-      viewerFollowingSet = new Set(vf.map((r) => r.followingId));
+      const [vf, vr, vb] = await Promise.all([
+        db
+          .select({ followingId: followers.followingId })
+          .from(followers)
+          .where(and(eq(followers.followerId, viewerId), inArray(followers.followingId, uniqueIds))),
+        db
+          .select({ targetId: followRequests.targetId })
+          .from(followRequests)
+          .where(
+            and(
+              eq(followRequests.requesterId, viewerId),
+              eq(followRequests.status, 'pending'),
+              inArray(followRequests.targetId, uniqueIds)
+            )
+          ),
+        db
+          .select({ blockedUserId: blocks.blockedUserId, muteOnly: blocks.muteOnly })
+          .from(blocks)
+          .where(and(eq(blocks.blockerId, viewerId), inArray(blocks.blockedUserId, uniqueIds))),
+      ]);
 
-      const vb = await db
-        .select({ blockedUserId: blocks.blockedUserId, muteOnly: blocks.muteOnly })
-        .from(blocks)
-        .where(and(eq(blocks.blockerId, viewerId), inArray(blocks.blockedUserId, uniqueIds)));
+      viewerFollowingSet = new Set(vf.map((r) => r.followingId));
+      viewerPendingReqSet = new Set(vr.map((r) => r.targetId));
       for (const b of vb) {
         if (b.muteOnly) {
           viewerMutedSet.add(b.blockedUserId);
@@ -189,7 +256,10 @@ export async function getHydratedUsersByIds(
         bio: p?.bio || '',
         location: p?.location || '',
         website: p?.website || '',
+        locale: p?.locale || 'en-US',
+        timezone: p?.timezone || 'UTC',
         role: u.role,
+        accountStatus: u.accountStatus || 'active',
         isPremium: u.isVerified,
         isVerified: u.isVerified,
         badgeType: normalizeBadgeType(p?.badgeType),
@@ -200,6 +270,7 @@ export async function getHydratedUsersByIds(
         followers: fwrMap.get(u.id) || 0,
         following: fwgMap.get(u.id) || 0,
         isFollowing: viewerFollowingSet.has(u.id),
+        hasPendingFollowRequest: viewerPendingReqSet.has(u.id),
         isBlocked: viewerBlockedSet.has(u.id),
         isMuted: viewerMutedSet.has(u.id),
         createdAt: u.createdAt.toISOString(),
@@ -285,6 +356,143 @@ export async function getUserFollowingList(targetUserId: number, viewerId?: numb
   }
 }
 
+// --- USER SETTINGS, FOLLOW REQUESTS, MUTED KEYWORDS, NOT-INTERESTED ---
+
+export async function getUserSettings(userId: number) {
+  const [row] = await db.select().from(userSettings).where(eq(userSettings.userId, userId)).limit(1);
+  const [prof] = await db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1);
+  const [u] = await db.select({ isPrivate: users.isPrivate }).from(users).where(eq(users.id, userId)).limit(1);
+
+  return {
+    theme: row?.theme || 'light',
+    language: row?.language || 'en',
+    locale: prof?.locale || 'en-US',
+    timezone: prof?.timezone || 'UTC',
+    isPrivate: Boolean(u?.isPrivate),
+    privacy: { ...DEFAULT_PRIVACY_SETTINGS, ...(row?.privacyJson || {}) },
+    notifications: { ...DEFAULT_NOTIFICATION_SETTINGS, ...(row?.notificationsJson || {}) },
+    accessibility: { ...DEFAULT_ACCESSIBILITY_SETTINGS, ...(row?.accessibilityJson || {}) },
+  };
+}
+
+export async function upsertUserSettings(
+  userId: number,
+  patch: {
+    theme?: string;
+    language?: string;
+    locale?: string;
+    timezone?: string;
+    isPrivate?: boolean;
+    privacy?: Partial<PrivacySettingsJson>;
+    notifications?: Partial<NotificationSettingsJson>;
+    accessibility?: Partial<AccessibilitySettingsJson>;
+  }
+) {
+  const current = await getUserSettings(userId);
+  const nextTheme = patch.theme || current.theme;
+  const nextLanguage = patch.language || current.language;
+  const nextPrivacy: PrivacySettingsJson = { ...current.privacy, ...(patch.privacy || {}) };
+  const nextNotifications: NotificationSettingsJson = {
+    ...current.notifications,
+    ...(patch.notifications || {}),
+  };
+  const nextAccessibility: AccessibilitySettingsJson = {
+    ...current.accessibility,
+    ...(patch.accessibility || {}),
+  };
+
+  await db
+    .insert(userSettings)
+    .values({
+      userId,
+      theme: nextTheme,
+      language: nextLanguage,
+      privacyJson: nextPrivacy,
+      notificationsJson: nextNotifications,
+      accessibilityJson: nextAccessibility,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: userSettings.userId,
+      set: {
+        theme: nextTheme,
+        language: nextLanguage,
+        privacyJson: nextPrivacy,
+        notificationsJson: nextNotifications,
+        accessibilityJson: nextAccessibility,
+        updatedAt: new Date(),
+      },
+    });
+
+  if (patch.locale !== undefined || patch.timezone !== undefined) {
+    await db
+      .update(profiles)
+      .set({
+        ...(patch.locale !== undefined ? { locale: patch.locale } : {}),
+        ...(patch.timezone !== undefined ? { timezone: patch.timezone } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(profiles.userId, userId));
+  }
+
+  if (patch.isPrivate !== undefined) {
+    await db.update(users).set({ isPrivate: patch.isPrivate }).where(eq(users.id, userId));
+  }
+
+  return getUserSettings(userId);
+}
+
+export async function getPendingFollowRequests(targetUserId: number) {
+  const rows = await db
+    .select()
+    .from(followRequests)
+    .where(and(eq(followRequests.targetId, targetUserId), eq(followRequests.status, 'pending')))
+    .orderBy(desc(followRequests.createdAt))
+    .limit(50);
+
+  if (rows.length === 0) return [];
+  const requesterMap = await getHydratedUsersByIds(
+    rows.map((r) => r.requesterId),
+    targetUserId
+  );
+
+  return rows
+    .map((r) => ({
+      id: String(r.id),
+      requesterId: String(r.requesterId),
+      status: r.status,
+      createdAt: r.createdAt.toISOString(),
+      requester: requesterMap.get(r.requesterId) || null,
+    }))
+    .filter((r) => Boolean(r.requester));
+}
+
+export async function getActiveMutedKeywords(userId?: number | null) {
+  if (!userId) return [];
+  const now = new Date();
+  const rows = await db
+    .select()
+    .from(mutedKeywords)
+    .where(and(eq(mutedKeywords.userId, userId), or(isNull(mutedKeywords.expiresAt), gt(mutedKeywords.expiresAt, now))))
+    .orderBy(desc(mutedKeywords.createdAt));
+
+  return rows.map((r) => ({
+    id: String(r.id),
+    keyword: r.keyword,
+    expiresAt: r.expiresAt ? r.expiresAt.toISOString() : null,
+    createdAt: r.createdAt.toISOString(),
+  }));
+}
+
+export async function getNotInterestedPostIds(userId?: number | null): Promise<Set<number>> {
+  if (!userId) return new Set();
+  const rows = await db
+    .select({ postId: postFeedback.postId })
+    .from(postFeedback)
+    .where(and(eq(postFeedback.userId, userId), eq(postFeedback.feedbackType, 'not_interested')));
+  return new Set(rows.map((r) => r.postId));
+}
+
 // --- BLOCKED & MUTED USER HELPER ---
 
 export async function getBlockedAndMutedUserIds(viewerId?: number | null): Promise<number[]> {
@@ -310,6 +518,7 @@ export interface RawPostRow {
   id: number;
   userId: number;
   content: string;
+  visibility?: string | null;
   quotedPostId?: number | null;
   impressions?: number | null;
   editedAt?: Date | null;
@@ -345,7 +554,11 @@ export async function hydratePosts(
 
     const [userMap, mediaRows, likeRows, commentCounts, repostRows, bookmarkRows] = await Promise.all([
       getHydratedUsersByIds(authorIds, viewerId),
-      db.select().from(postMedia).where(inArray(postMedia.postId, allPostIdsForMedia)),
+      db
+        .select()
+        .from(postMedia)
+        .where(inArray(postMedia.postId, allPostIdsForMedia))
+        .orderBy(asc(postMedia.sortOrder), asc(postMedia.id)),
       db.select().from(likes).where(inArray(likes.postId, postIds)),
       db
         .select({ postId: comments.postId, total: count() })
@@ -361,12 +574,18 @@ export async function hydratePosts(
         : Promise.resolve([]),
     ]);
 
-    const mediaByPost = new Map<number, Array<{ id: string; url: string; type: 'image' | 'video' | 'gif' }>>();
+    const mediaByPost = new Map<number, HydratedMediaItem[]>();
     for (const m of mediaRows) {
       const list = mediaByPost.get(m.postId) || [];
       const type: 'image' | 'video' | 'gif' =
         m.mediaType === 'video' ? 'video' : m.mediaType === 'gif' ? 'gif' : 'image';
-      list.push({ id: String(m.id), url: m.mediaUrl, type });
+      list.push({
+        id: String(m.id),
+        url: m.mediaUrl,
+        type,
+        altText: m.altText || null,
+        sortOrder: m.sortOrder ?? 0,
+      });
       mediaByPost.set(m.postId, list);
     }
 
@@ -418,6 +637,7 @@ export async function hydratePosts(
           id: String(p.id),
           authorId: String(p.userId),
           content: p.content,
+          visibility: normalizeVisibility(p.visibility),
           image: firstImage,
           media,
           quotedPostId: p.quotedPostId ? String(p.quotedPostId) : null,
@@ -441,17 +661,50 @@ export async function hydratePosts(
   }
 }
 
-export async function getPostById(postId: number, viewerId?: number | null): Promise<HydratedPost | null> {
+export async function canViewerSeePost(
+  postRow: { userId: number; visibility?: string | null; content: string },
+  authorIsPrivate: boolean,
+  viewerId?: number | null,
+  viewerUsername?: string | null
+): Promise<boolean> {
+  if (viewerId && viewerId === postRow.userId) return true;
+  const vis = normalizeVisibility(postRow.visibility);
+
+  if (authorIsPrivate || vis === 'followers') {
+    if (!viewerId) return false;
+    const [rel] = await db
+      .select({ followerId: followers.followerId })
+      .from(followers)
+      .where(and(eq(followers.followerId, viewerId), eq(followers.followingId, postRow.userId)))
+      .limit(1);
+    return Boolean(rel);
+  }
+
+  if (vis === 'mentioned') {
+    if (!viewerId || !viewerUsername) return false;
+    return postRow.content.toLowerCase().includes(`@${viewerUsername.toLowerCase()}`);
+  }
+
+  return true;
+}
+
+export async function getPostById(
+  postId: number,
+  viewerId?: number | null,
+  viewerUsername?: string | null
+): Promise<HydratedPost | null> {
   try {
     const [row] = await db
       .select({
         id: posts.id,
         userId: posts.userId,
         content: posts.content,
+        visibility: posts.visibility,
         quotedPostId: posts.quotedPostId,
         impressions: posts.impressions,
         editedAt: posts.editedAt,
         createdAt: posts.createdAt,
+        authorIsPrivate: users.isPrivate,
       })
       .from(posts)
       .innerJoin(users, eq(users.id, posts.userId))
@@ -460,7 +713,9 @@ export async function getPostById(postId: number, viewerId?: number | null): Pro
 
     if (!row) return null;
 
-    // Increment impressions when post detail is viewed
+    const allowed = await canViewerSeePost(row, row.authorIsPrivate, viewerId, viewerUsername);
+    if (!allowed) return null;
+
     await db
       .update(posts)
       .set({ impressions: sql`${posts.impressions} + 1` })
@@ -475,17 +730,35 @@ export async function getPostById(postId: number, viewerId?: number | null): Pro
 
 export async function getFeedPosts(options: {
   viewerId?: number | null;
+  viewerUsername?: string | null;
   authorId?: number | null;
   feed?: 'for-you' | 'following';
   limit?: number;
   offset?: number;
-}): Promise<{ posts: HydratedPost[]; hasMore: boolean }> {
+  cursor?: string | null;
+}): Promise<{ posts: HydratedPost[]; hasMore: boolean; nextCursor: string | null }> {
   const limit = Math.min(Math.max(options.limit || 20, 1), 50);
   const offset = Math.max(options.offset || 0, 0);
   const feedMode = options.feed === 'following' ? 'following' : 'for-you';
 
+  // Decode opaque cursor (base64url ISO timestamp) if supplied
+  let cursorDate: Date | null = null;
+  if (options.cursor) {
+    try {
+      const decoded = Buffer.from(options.cursor, 'base64url').toString('utf8');
+      const d = new Date(decoded);
+      if (!Number.isNaN(d.getTime())) cursorDate = d;
+    } catch {
+      cursorDate = null;
+    }
+  }
+
   try {
-    const hiddenUserIds = await getBlockedAndMutedUserIds(options.viewerId);
+    const [hiddenUserIds, activeKeywords, notInterestedSet] = await Promise.all([
+      getBlockedAndMutedUserIds(options.viewerId),
+      getActiveMutedKeywords(options.viewerId),
+      getNotInterestedPostIds(options.viewerId),
+    ]);
 
     let followedIds: number[] = [];
     if (options.viewerId) {
@@ -497,6 +770,10 @@ export async function getFeedPosts(options: {
     }
 
     const conditions = [isNull(posts.deletedAt), isNull(users.deletedAt), eq(users.isBanned, false)];
+
+    if (cursorDate) {
+      conditions.push(lt(posts.createdAt, cursorDate));
+    }
 
     if (options.authorId) {
       conditions.push(eq(posts.userId, options.authorId));
@@ -512,17 +789,29 @@ export async function getFeedPosts(options: {
     const allowedPrivateIds = Array.from(new Set([...(options.viewerId ? [options.viewerId] : []), ...followedIds]));
     if (allowedPrivateIds.length > 0) {
       conditions.push(or(eq(users.isPrivate, false), inArray(posts.userId, allowedPrivateIds))!);
+      conditions.push(
+        or(
+          eq(posts.visibility, 'public'),
+          and(eq(posts.visibility, 'followers'), inArray(posts.userId, allowedPrivateIds)),
+          ...(options.viewerId ? [eq(posts.userId, options.viewerId)] : [])
+        )!
+      );
     } else {
       conditions.push(eq(users.isPrivate, false));
+      conditions.push(eq(posts.visibility, 'public'));
     }
 
-    const fetchLimit = feedMode === 'for-you' && !options.authorId && offset === 0 ? Math.max(limit + 1, 45) : limit + 1;
+    const fetchLimit =
+      feedMode === 'for-you' && !options.authorId && offset === 0 && !cursorDate
+        ? Math.max(limit + 10, 50)
+        : limit + 10;
 
     const rows = await db
       .select({
         id: posts.id,
         userId: posts.userId,
         content: posts.content,
+        visibility: posts.visibility,
         quotedPostId: posts.quotedPostId,
         impressions: posts.impressions,
         editedAt: posts.editedAt,
@@ -533,13 +822,24 @@ export async function getFeedPosts(options: {
       .where(and(...conditions))
       .orderBy(desc(posts.createdAt))
       .limit(fetchLimit)
-      .offset(offset);
+      .offset(cursorDate ? 0 : offset);
 
-    const hasMore = rows.length > limit;
-    let hydrated = await hydratePosts(rows, options.viewerId);
+    // Filter out not-interested posts and active muted keywords (unless viewing own posts)
+    const lowerKeywords = activeKeywords.map((k) => k.keyword.toLowerCase());
+    const filteredRows = rows.filter((r) => {
+      if (!options.authorId && notInterestedSet.has(r.id)) return false;
+      if (!options.authorId && options.viewerId !== r.userId && lowerKeywords.length > 0) {
+        const lowerContent = r.content.toLowerCase();
+        if (lowerKeywords.some((kw) => lowerContent.includes(kw))) return false;
+      }
+      return true;
+    });
 
-    // Lightweight ranking for "For You" feed: combines recency, engagement, and follow affinity
-    if (feedMode === 'for-you' && !options.authorId && offset === 0) {
+    const hasMore = filteredRows.length > limit;
+    let hydrated = await hydratePosts(filteredRows, options.viewerId);
+
+    // Lightweight ranking for "For You" feed: freshness, relationships, engagement, diversity
+    if (feedMode === 'for-you' && !options.authorId && offset === 0 && !cursorDate) {
       const followedSet = new Set(followedIds.map(String));
       const now = Date.now();
       hydrated.sort((a, b) => {
@@ -554,8 +854,9 @@ export async function getFeedPosts(options: {
     }
 
     const sliced = hydrated.slice(0, limit);
+    const lastItem = sliced[sliced.length - 1];
+    const nextCursor = hasMore && lastItem ? Buffer.from(lastItem.createdAt, 'utf8').toString('base64url') : null;
 
-    // Increment impressions gently in background for served feed items
     if (sliced.length > 0) {
       const servedIds = sliced.map((p) => Number(p.id)).filter(Number.isFinite);
       if (servedIds.length > 0) {
@@ -566,7 +867,7 @@ export async function getFeedPosts(options: {
       }
     }
 
-    return { posts: sliced, hasMore };
+    return { posts: sliced, hasMore, nextCursor };
   } catch (error) {
     throw new Error('Failed to load feed posts', { cause: error });
   }
@@ -589,8 +890,11 @@ export async function indexPostHashtags(postId: number, content: string) {
 export async function createPostWithEntities(params: {
   userId: number;
   content: string;
+  visibility?: 'public' | 'followers' | 'mentioned';
   mediaUrl?: string | null;
   mediaType?: 'image' | 'video' | 'gif';
+  altText?: string | null;
+  mediaItems?: Array<{ url: string; type: 'image' | 'video' | 'gif'; altText?: string | null }>;
   quotedPostId?: number | null;
 }): Promise<{ post: HydratedPost; mentionedUserIds: number[]; quotedAuthorId: number | null }> {
   try {
@@ -616,21 +920,31 @@ export async function createPostWithEntities(params: {
       .values({
         userId: params.userId,
         content: params.content,
+        visibility: normalizeVisibility(params.visibility),
         quotedPostId: validQuotedId,
       })
       .returning();
 
-    if (params.mediaUrl) {
+    const attachments: Array<{ url: string; type: 'image' | 'video' | 'gif'; altText?: string | null }> =
+      params.mediaItems && params.mediaItems.length > 0
+        ? params.mediaItems.slice(0, 4)
+        : params.mediaUrl
+        ? [{ url: params.mediaUrl, type: params.mediaType || 'image', altText: params.altText || null }]
+        : [];
+
+    for (let i = 0; i < attachments.length; i++) {
+      const att = attachments[i];
       await db.insert(postMedia).values({
         postId: created.id,
-        mediaUrl: params.mediaUrl,
-        mediaType: params.mediaType || 'image',
+        mediaUrl: att.url,
+        mediaType: att.type,
+        altText: att.altText?.trim().slice(0, 400) || null,
+        sortOrder: i,
       });
     }
 
     await indexPostHashtags(created.id, params.content);
 
-    // Notify quoted author
     if (quotedAuthorId) {
       await db.insert(notifications).values({
         userId: quotedAuthorId,
@@ -641,7 +955,6 @@ export async function createPostWithEntities(params: {
       });
     }
 
-    // Extract @mentions and create notifications
     const mentionMatches = Array.from(
       new Set((params.content.match(/@([a-zA-Z0-9_]{2,30})/g) || []).map((m) => m.slice(1).toLowerCase()))
     );
@@ -707,7 +1020,10 @@ export async function searchPlatform(params: {
   const likePattern = `%${clean}%`;
 
   try {
-    const blockedIds = await getBlockedAndMutedUserIds(params.viewerId);
+    const [blockedIds, activeKeywords] = await Promise.all([
+      getBlockedAndMutedUserIds(params.viewerId),
+      getActiveMutedKeywords(params.viewerId),
+    ]);
 
     const userConds = [isNull(users.deletedAt), eq(users.isBanned, false)];
     if (blockedIds.length > 0) {
@@ -736,7 +1052,14 @@ export async function searchPlatform(params: {
     );
     const usersList = matchedUsers.map((u) => userMap.get(u.id)).filter((u): u is HydratedUser => Boolean(u));
 
-    const postConds = [isNull(posts.deletedAt), isNull(users.deletedAt), eq(users.isBanned, false), eq(users.isPrivate, false)];
+    // Private/restricted posts never leak through search
+    const postConds = [
+      isNull(posts.deletedAt),
+      isNull(users.deletedAt),
+      eq(users.isBanned, false),
+      eq(users.isPrivate, false),
+      eq(posts.visibility, 'public'),
+    ];
     if (blockedIds.length > 0) {
       postConds.push(sql`${posts.userId} NOT IN (${sql.join(blockedIds.map((id) => sql`${id}`), sql`, `)})`);
     }
@@ -755,6 +1078,7 @@ export async function searchPlatform(params: {
         id: posts.id,
         userId: posts.userId,
         content: posts.content,
+        visibility: posts.visibility,
         quotedPostId: posts.quotedPostId,
         impressions: posts.impressions,
         editedAt: posts.editedAt,
@@ -765,9 +1089,15 @@ export async function searchPlatform(params: {
       .leftJoin(profiles, eq(profiles.userId, users.id))
       .where(and(...postConds))
       .orderBy(desc(posts.createdAt))
-      .limit(30);
+      .limit(35);
 
-    let hydratedPosts = await hydratePosts(matchedPostRows, params.viewerId);
+    const lowerKeywords = activeKeywords.map((k) => k.keyword.toLowerCase());
+    const unmutedRows =
+      lowerKeywords.length > 0
+        ? matchedPostRows.filter((r) => !lowerKeywords.some((kw) => r.content.toLowerCase().includes(kw)))
+        : matchedPostRows;
+
+    let hydratedPosts = await hydratePosts(unmutedRows, params.viewerId);
 
     if (params.tab === 'media') {
       hydratedPosts = hydratedPosts.filter((p) => p.media.length > 0);
@@ -820,15 +1150,29 @@ export async function getPostComments(postId: number, viewerId?: number | null) 
 
 export async function getUserNotifications(userId: number) {
   try {
-    const rows = await db
-      .select()
-      .from(notifications)
-      .where(eq(notifications.userId, userId))
-      .orderBy(desc(notifications.createdAt))
-      .limit(50);
+    const [rows, settings] = await Promise.all([
+      db
+        .select()
+        .from(notifications)
+        .where(eq(notifications.userId, userId))
+        .orderBy(desc(notifications.createdAt))
+        .limit(50),
+      getUserSettings(userId),
+    ]);
 
-    const actorIds = rows.map((r) => r.sourceUserId).filter((id): id is number => id !== null);
-    const postIds = rows.map((r) => r.postId).filter((id): id is number => id !== null);
+    const prefs = settings.notifications;
+    const filteredRows = rows.filter((n) => {
+      if (n.type === 'like' && !prefs.likes) return false;
+      if (n.type === 'comment' && !prefs.replies) return false;
+      if (n.type === 'repost' && !prefs.reposts) return false;
+      if (n.type === 'quote' && !prefs.quotes) return false;
+      if ((n.type === 'follow' || n.type === 'follow_request') && !prefs.follows) return false;
+      if (n.type === 'mention' && !prefs.mentions) return false;
+      return true;
+    });
+
+    const actorIds = filteredRows.map((r) => r.sourceUserId).filter((id): id is number => id !== null);
+    const postIds = filteredRows.map((r) => r.postId).filter((id): id is number => id !== null);
 
     const [actorMap, relatedPosts] = await Promise.all([
       getHydratedUsersByIds(actorIds, userId),
@@ -839,7 +1183,7 @@ export async function getUserNotifications(userId: number) {
 
     const postMap = new Map(relatedPosts.map((p) => [p.id, p]));
 
-    return rows.map((n) => ({
+    return filteredRows.map((n) => ({
       id: String(n.id),
       type: n.type,
       message: n.message,
@@ -989,6 +1333,7 @@ export async function getListPosts(listId: number, viewerId?: number | null): Pr
         id: posts.id,
         userId: posts.userId,
         content: posts.content,
+        visibility: posts.visibility,
         quotedPostId: posts.quotedPostId,
         impressions: posts.impressions,
         editedAt: posts.editedAt,
@@ -996,7 +1341,15 @@ export async function getListPosts(listId: number, viewerId?: number | null): Pr
       })
       .from(posts)
       .innerJoin(users, eq(users.id, posts.userId))
-      .where(and(inArray(posts.userId, memberIds), isNull(posts.deletedAt), isNull(users.deletedAt), eq(users.isBanned, false)))
+      .where(
+        and(
+          inArray(posts.userId, memberIds),
+          isNull(posts.deletedAt),
+          isNull(users.deletedAt),
+          eq(users.isBanned, false),
+          eq(posts.visibility, 'public')
+        )
+      )
       .orderBy(desc(posts.createdAt))
       .limit(40);
 
@@ -1017,6 +1370,7 @@ export async function getCreatorAnalytics(userId: number) {
           id: posts.id,
           userId: posts.userId,
           content: posts.content,
+          visibility: posts.visibility,
           quotedPostId: posts.quotedPostId,
           impressions: posts.impressions,
           editedAt: posts.editedAt,
@@ -1038,7 +1392,6 @@ export async function getCreatorAnalytics(userId: number) {
     const totalEngagements = totalLikes + totalComments + totalReposts;
     const engagementRate = totalImpressions > 0 ? Number(((totalEngagements / totalImpressions) * 100).toFixed(1)) : 0;
 
-    // 7-day daily bucket summary
     const today = new Date();
     const dailySeries: Array<{ date: string; posts: number; impressions: number; engagements: number }> = [];
     for (let i = 6; i >= 0; i--) {
@@ -1077,6 +1430,66 @@ export async function getCreatorAnalytics(userId: number) {
   } catch (error) {
     throw new Error('Failed to load creator analytics', { cause: error });
   }
+}
+
+// --- GDPR / PRIVACY DATA EXPORT ---
+
+export async function buildUserDataExport(userId: number) {
+  const [userMap, settings, myPosts, myComments, myBookmarks, myKeywords, myRequests] = await Promise.all([
+    getHydratedUsersByIds([userId], userId, true),
+    getUserSettings(userId),
+    db
+      .select({
+        id: posts.id,
+        content: posts.content,
+        visibility: posts.visibility,
+        impressions: posts.impressions,
+        editedAt: posts.editedAt,
+        createdAt: posts.createdAt,
+      })
+      .from(posts)
+      .where(and(eq(posts.userId, userId), isNull(posts.deletedAt)))
+      .orderBy(desc(posts.createdAt))
+      .limit(500),
+    db
+      .select({
+        id: comments.id,
+        postId: comments.postId,
+        content: comments.content,
+        createdAt: comments.createdAt,
+      })
+      .from(comments)
+      .where(and(eq(comments.userId, userId), isNull(comments.deletedAt)))
+      .orderBy(desc(comments.createdAt))
+      .limit(500),
+    db
+      .select({ postId: bookmarks.postId, createdAt: bookmarks.createdAt })
+      .from(bookmarks)
+      .where(eq(bookmarks.userId, userId)),
+    getActiveMutedKeywords(userId),
+    db
+      .select({
+        id: userDataRequests.id,
+        requestType: userDataRequests.requestType,
+        status: userDataRequests.status,
+        createdAt: userDataRequests.createdAt,
+      })
+      .from(userDataRequests)
+      .where(eq(userDataRequests.userId, userId))
+      .orderBy(desc(userDataRequests.createdAt)),
+  ]);
+
+  return {
+    exportedAt: new Date().toISOString(),
+    platform: 'BellBird',
+    account: userMap.get(userId) || null,
+    settings,
+    mutedKeywords: myKeywords,
+    posts: myPosts,
+    comments: myComments,
+    bookmarks: myBookmarks,
+    dataRequests: myRequests,
+  };
 }
 
 // --- ADMIN OVERVIEW & AUDIT LOGS ---

@@ -5,7 +5,7 @@ import PostCard, { Post } from '../components/PostCard';
 import StoriesBar from '../components/StoriesBar';
 import TranslationHeaderWidget from '../components/TranslationHeaderWidget';
 import { safeAvatarSrc } from '../utils/avatarFallback';
-import { Bird, RotateCcw, Sun, Moon, Feather, Loader2 } from 'lucide-react';
+import { Bird, RotateCcw, Sun, Moon, Feather, Loader2, Sparkles } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import clsx from 'clsx';
 
@@ -38,7 +38,9 @@ export default function Feed() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [feedNotice, setFeedNotice] = useState<string | null>(null);
 
   const newPostCount = useAuthStore((state) => state.newPostCount);
   const user = useAuthStore((state) => state.user);
@@ -47,15 +49,17 @@ export default function Feed() {
   const openCompose = useAuthStore((state) => state.openCompose);
 
   const fetchFeed = useCallback(
-    async (offset = 0, append = false) => {
+    async (cursor: string | null = null, append = false) => {
       try {
+        const cursorQuery = cursor ? `&cursor=${encodeURIComponent(cursor)}` : '';
         const res = await apiFetch(
-          `/api/posts?paginated=true&feed=${feedMode}&limit=${PAGE_SIZE}&offset=${offset}`
+          `/api/posts?paginated=true&feed=${feedMode}&limit=${PAGE_SIZE}${cursorQuery}`
         );
         if (!res.ok) return;
         const data = await res.json();
         const incoming: Post[] = Array.isArray(data) ? data : data.posts || [];
         setHasMore(Boolean(data.hasMore));
+        setNextCursor(typeof data.nextCursor === 'string' ? data.nextCursor : null);
         setPosts((prev) => {
           if (!append) return incoming;
           const existingIds = new Set(prev.map((p) => p.id));
@@ -74,7 +78,8 @@ export default function Feed() {
 
   useEffect(() => {
     setLoading(true);
-    fetchFeed(0, false);
+    setNextCursor(null);
+    fetchFeed(null, false);
   }, [newPostCount, feedMode, fetchFeed]);
 
   // Listen for WebSocket live posts, edits, deletions, and profile avatar syncs
@@ -143,13 +148,27 @@ export default function Feed() {
 
   const handleRefresh = () => {
     setIsRefreshing(true);
-    fetchFeed(0, false);
+    setNextCursor(null);
+    fetchFeed(null, false);
+  };
+
+  const handleResetRecommendations = async () => {
+    try {
+      const res = await apiFetch('/api/feed/reset-recommendations', { method: 'POST' });
+      if (res.ok) {
+        setFeedNotice('Feed recommendation signals reset.');
+        setTimeout(() => setFeedNotice(null), 2600);
+        handleRefresh();
+      }
+    } catch {
+      // ignore
+    }
   };
 
   const handleLoadMore = () => {
-    if (loadingMore || !hasMore) return;
+    if (loadingMore || !hasMore || !nextCursor) return;
     setLoadingMore(true);
-    fetchFeed(posts.length, true);
+    fetchFeed(nextCursor, true);
   };
 
   const handleLike = async (postId: string) => {
@@ -188,6 +207,12 @@ export default function Feed() {
     setPosts((prev) => prev.filter((p) => p.author.id !== authorId));
   };
 
+  const handleNotInterested = (postId: string) => {
+    setPosts((prev) => prev.filter((p) => p.id !== postId));
+    setFeedNotice('Hidden from your feed. You can reset recommendations anytime.');
+    setTimeout(() => setFeedNotice(null), 2800);
+  };
+
   return (
     <div className="w-full bg-white dark:bg-slate-950 pb-24 min-h-screen transition-colors">
       {/* Sticky Header + For You / Following Tabs */}
@@ -213,6 +238,18 @@ export default function Feed() {
           </Link>
 
           <div className="flex items-center gap-1.5">
+            {feedMode === 'for-you' && (
+              <button
+                type="button"
+                onClick={handleResetRecommendations}
+                title="Reset feed recommendations"
+                aria-label="Reset feed recommendations"
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-[#1769FF] transition-colors cursor-pointer"
+              >
+                <Sparkles size={13} />
+                <span>Reset feed</span>
+              </button>
+            )}
             <TranslationHeaderWidget />
             <button
               type="button"
@@ -260,6 +297,12 @@ export default function Feed() {
           })}
         </div>
       </header>
+
+      {feedNotice && (
+        <div className="px-4 py-2 bg-blue-50 dark:bg-blue-950/50 border-b border-blue-200/80 dark:border-blue-900 text-xs font-medium text-[#1769FF] text-center">
+          {feedNotice}
+        </div>
+      )}
 
       {/* 24-Hour Stories Rail */}
       <StoriesBar />
@@ -338,6 +381,7 @@ export default function Feed() {
               onEdit={handleEdit}
               onDelete={handleDelete}
               onAuthorBlocked={handleAuthorBlocked}
+              onNotInterested={handleNotInterested}
             />
           ))}
 

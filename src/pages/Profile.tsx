@@ -322,17 +322,13 @@ export default function Profile() {
         <div className="flex items-center gap-1.5">
           <TranslationHeaderWidget />
           {isOwnProfile && (
-            <button
-              type="button"
-              onClick={() => {
-                setSettingsTab('privacy');
-                setIsSettingsOpen(true);
-              }}
+            <Link
+              to="/settings"
               aria-label="Settings"
-              className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full text-slate-600 dark:text-slate-300 cursor-pointer"
+              className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full text-slate-600 dark:text-slate-300"
             >
               <Settings size={19} />
-            </button>
+            </Link>
           )}
         </div>
       </header>
@@ -417,7 +413,7 @@ export default function Profile() {
                     <span>{profile.isPrivate ? 'Private' : 'Public'}</span>
                   </button>
                 </>
-              ) : (
+              ) : currentUser ? (
                 <>
                   <button
                     type="button"
@@ -426,10 +422,16 @@ export default function Profile() {
                       'px-5 py-2 rounded-full font-bold text-xs transition-colors cursor-pointer',
                       profile.isFollowing
                         ? 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-red-400 hover:text-red-500'
+                        : profile.hasPendingFollowRequest
+                        ? 'border border-blue-300 dark:border-blue-800 text-[#1769FF] bg-blue-50/70 dark:bg-blue-950/50 hover:border-red-400 hover:text-red-500'
                         : 'bg-[#1769FF] hover:bg-blue-600 text-white'
                     )}
                   >
-                    {profile.isFollowing ? 'Following' : 'Follow'}
+                    {profile.isFollowing
+                      ? 'Following'
+                      : profile.hasPendingFollowRequest
+                      ? 'Requested'
+                      : 'Follow'}
                   </button>
                   <button
                     type="button"
@@ -456,6 +458,13 @@ export default function Profile() {
                     <Flag size={14} />
                   </button>
                 </>
+              ) : (
+                <Link
+                  to="/auth"
+                  className="px-5 py-2 rounded-full bg-[#1769FF] hover:bg-blue-600 text-white font-bold text-xs transition-colors"
+                >
+                  Sign in to follow
+                </Link>
               )}
             </div>
           </div>
@@ -555,6 +564,10 @@ export default function Profile() {
               <span className="text-slate-300 dark:text-slate-700">·</span>
               <Link to="/bookmarks" className="text-[#1769FF] hover:underline inline-flex items-center gap-1">
                 <Bookmark size={13} /> Bookmarks
+              </Link>
+              <span className="text-slate-300 dark:text-slate-700">·</span>
+              <Link to="/settings" className="text-[#1769FF] hover:underline inline-flex items-center gap-1">
+                <Settings size={13} /> Settings
               </Link>
               <span className="text-slate-300 dark:text-slate-700">·</span>
               <Link to="/policies" className="text-slate-600 dark:text-slate-400 hover:text-[#1769FF] hover:underline">
@@ -702,10 +715,16 @@ export default function Profile() {
                           'px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer shrink-0',
                           person.isFollowing
                             ? 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                            : person.hasPendingFollowRequest
+                            ? 'border border-blue-300 dark:border-blue-800 text-[#1769FF]'
                             : 'bg-[#1769FF] text-white hover:bg-blue-600'
                         )}
                       >
-                        {person.isFollowing ? 'Following' : 'Follow'}
+                        {person.isFollowing
+                          ? 'Following'
+                          : person.hasPendingFollowRequest
+                          ? 'Requested'
+                          : 'Follow'}
                       </button>
                     )}
                   </div>

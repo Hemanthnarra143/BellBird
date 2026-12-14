@@ -27,6 +27,24 @@ h4 {
   outline-offset: 2px;
 }
 
+/* User Accessibility Preferences (WCAG 2.2 AA) */
+html.font-scale-large {
+  font-size: 112.5%;
+}
+
+html.high-contrast {
+  filter: contrast(1.12);
+}
+
+html.reduce-motion *,
+html.reduce-motion *::before,
+html.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

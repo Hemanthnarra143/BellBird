@@ -18,6 +18,7 @@ import {
   TrendingUp,
   List as ListIcon,
   BarChart3,
+  Settings as SettingsIcon,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { apiFetch } from '../lib/api';
@@ -89,12 +90,17 @@ export default function Layout() {
 
   const handleLogout = async () => {
     try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore network error on logout
+    }
+    try {
       await signOut(auth);
     } catch {
       // ignore if local session
     }
     logout();
-    navigate('/auth');
+    navigate('/');
   };
 
   const handleDesktopSearch = (e: React.FormEvent) => {
@@ -118,6 +124,7 @@ export default function Layout() {
     { to: '/bookmarks', icon: Bookmark, label: 'Bookmarks', badge: bookmarks.length },
     { to: '/analytics', icon: BarChart3, label: 'Analytics', badge: 0 },
     { to: `/profile/${user?.id || 'me'}`, icon: User, label: 'Profile', badge: 0 },
+    { to: '/settings', icon: SettingsIcon, label: 'Settings', badge: 0 },
     ...(isAdmin ? [{ to: '/admin', icon: ShieldAlert, label: 'Admin', badge: 0 }] : []),
   ];
 

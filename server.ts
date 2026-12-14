@@ -17,6 +17,11 @@ import {
   profiles,
   posts,
   followers,
+  followRequests,
+  mutedKeywords,
+  postFeedback,
+  userSessions,
+  userDataRequests,
   likes,
   comments,
   reposts,
@@ -39,6 +44,11 @@ import {
   listPublicUsers,
   getUserFollowersList,
   getUserFollowingList,
+  getUserSettings,
+  upsertUserSettings,
+  getPendingFollowRequests,
+  getActiveMutedKeywords,
+  buildUserDataExport,
   getFeedPosts,
   getPostById,
   hydratePosts,
@@ -60,6 +70,9 @@ import {
   requireAuth,
   requireAdmin,
   resolveTokenToUser,
+  recordUserSession,
+  extractBearer,
+  hashSessionToken,
 } from './src/middleware/auth.ts';
 import {
   hashPassword,
@@ -123,12 +136,68 @@ const otpVerifySchema = z.object({
   code: z.string().trim().length(6, 'Verification code must be 6 digits'),
 });
 
+const mediaItemSchema = z.object({
+  url: z.string().min(1),
+  type: z.enum(['image', 'video', 'gif']).default('image'),
+  altText: z.string().trim().max(400).nullable().optional(),
+});
+
 const createPostSchema = z.object({
   content: z.string().trim().min(1, 'Post content cannot be empty').max(2000),
+  visibility: z.enum(['public', 'followers', 'mentioned']).default('public'),
   image: z.string().nullable().optional(),
   mediaUrl: z.string().nullable().optional(),
   mediaType: z.enum(['image', 'video', 'gif']).optional(),
+  altText: z.string().trim().max(400).nullable().optional(),
+  mediaItems: z.array(mediaItemSchema).max(4).optional(),
   quotedPostId: z.string().nullable().optional(),
+});
+
+const settingsPatchSchema = z.object({
+  theme: z.enum(['light', 'dark']).optional(),
+  language: z.string().trim().min(2).max(12).optional(),
+  locale: z.string().trim().min(2).max(20).optional(),
+  timezone: z.string().trim().min(2).max(64).optional(),
+  isPrivate: z.boolean().optional(),
+  privacy: z
+    .object({
+      discoverable: z.boolean().optional(),
+      messageRequests: z.enum(['everyone', 'followers', 'none']).optional(),
+      whoCanReply: z.enum(['everyone', 'followers', 'mentioned']).optional(),
+      allowMentions: z.boolean().optional(),
+      showPresence: z.boolean().optional(),
+    })
+    .optional(),
+  notifications: z
+    .object({
+      likes: z.boolean().optional(),
+      replies: z.boolean().optional(),
+      reposts: z.boolean().optional(),
+      quotes: z.boolean().optional(),
+      follows: z.boolean().optional(),
+      mentions: z.boolean().optional(),
+      messages: z.boolean().optional(),
+      quietHoursEnabled: z.boolean().optional(),
+      quietHoursStart: z.string().max(10).optional(),
+      quietHoursEnd: z.string().max(10).optional(),
+    })
+    .optional(),
+  accessibility: z
+    .object({
+      reducedMotion: z.boolean().optional(),
+      highContrast: z.boolean().optional(),
+      fontScale: z.enum(['default', 'large']).optional(),
+    })
+    .optional(),
+});
+
+const mutedKeywordSchema = z.object({
+  keyword: z.string().trim().min(2, 'Keyword must be at least 2 characters').max(60),
+  durationHours: z.number().int().positive().max(24 * 365).nullable().optional(),
+});
+
+const dataRequestSchema = z.object({
+  requestType: z.enum(['export', 'deactivate', 'delete']),
 });
 
 const updatePostSchema = z.object({
@@ -228,6 +297,17 @@ async function startServer() {
 
   app.set('trust proxy', 1);
   app.use(securityHeaders);
+
+  // Request correlation ID & /api/v1 compatibility alias
+  app.use((req, res, next) => {
+    const rid = crypto.randomUUID();
+    req.requestId = rid;
+    res.setHeader('X-Request-Id', rid);
+    if (req.url === '/api/v1' || req.url.startsWith('/api/v1/')) {
+      req.url = req.url.replace(/^\/api\/v1(\/|$)/, '/api$1');
+    }
+    next();
+  });
 
   // Scoped CORS — never wildcard on authenticated APIs
   app.use(
@@ -427,11 +507,48 @@ async function startServer() {
     });
   });
 
-  // --- HEALTH ---
+  // --- HEALTH & OPENAPI CONTRACT ---
 
   app.get('/health', (_req, res) => res.status(200).send('OK'));
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  });
+  app.get('/api/health/live', (_req, res) => {
+    res.json({ status: 'live', timestamp: new Date().toISOString() });
+  });
+  app.get('/api/health/ready', async (_req, res) => {
+    try {
+      await db.execute(sql`SELECT 1`);
+      return res.json({ status: 'ready', database: 'connected', timestamp: new Date().toISOString() });
+    } catch {
+      return res.status(503).json({ status: 'degraded', database: 'unavailable' });
+    }
+  });
+  app.get('/api/openapi.json', (_req, res) => {
+    res.json({
+      openapi: '3.1.0',
+      info: {
+        title: 'BellBird Social Media API',
+        version: '1.0.0',
+        description: 'REST API for BellBird publishing, social graph, timelines, messaging, safety, settings, and administration.',
+      },
+      servers: [{ url: '/api/v1' }, { url: '/api' }],
+      paths: {
+        '/health/live': { get: { summary: 'Liveness probe' } },
+        '/health/ready': { get: { summary: 'Readiness probe (PostgreSQL)' } },
+        '/auth/register': { post: { summary: 'Register account' } },
+        '/auth/login': { post: { summary: 'Sign in and issue session token' } },
+        '/auth/logout': { post: { summary: 'Revoke current session' } },
+        '/auth/sessions': { get: { summary: 'List active sessions' }, delete: { summary: 'Revoke other sessions' } },
+        '/me/settings': { get: { summary: 'Read user settings' }, patch: { summary: 'Update privacy, notification, and accessibility settings' } },
+        '/me/export': { get: { summary: 'Download personal data export (JSON)' } },
+        '/follow-requests': { get: { summary: 'List incoming private follow requests' } },
+        '/mutes/keywords': { get: { summary: 'List muted keywords' }, post: { summary: 'Add expiring muted keyword' } },
+        '/posts': { get: { summary: 'For You / Following feed with cursor pagination' }, post: { summary: 'Create post with visibility & up to 4 media items with alt text' } },
+        '/posts/{id}/not-interested': { post: { summary: 'Hide post and tune recommendations' } },
+        '/feed/reset-recommendations': { post: { summary: 'Clear negative feed feedback signals' } },
+      },
+    });
   });
 
   // --- AUTHENTICATION ROUTES ---
@@ -526,6 +643,8 @@ async function startServer() {
       const hydratedMap = await getHydratedUsersByIds([created.id], created.id, true);
       const hydrated = hydratedMap.get(created.id);
       const token = signLocalToken({ userId: created.id, uid: created.uid, role: created.role });
+      const ua = String(req.headers['user-agent'] || 'Web browser').slice(0, 100);
+      await recordUserSession({ userId: created.id, token, device: ua });
 
       return res.status(201).json({ user: hydrated, token });
     } catch (err) {
@@ -561,13 +680,98 @@ async function startServer() {
         return res.status(403).json({ error: 'This account has been banned for violating community guidelines.' });
       }
 
+      if (found.accountStatus === 'deactivated') {
+        await db.update(users).set({ accountStatus: 'active' }).where(eq(users.id, found.id));
+      }
+
       const hydratedMap = await getHydratedUsersByIds([found.id], found.id, true);
       const token = signLocalToken({ userId: found.id, uid: found.uid, role: found.role });
+      const ua = String(req.headers['user-agent'] || 'Web browser').slice(0, 100);
+      await recordUserSession({ userId: found.id, token, device: ua });
 
       return res.json({ user: hydratedMap.get(found.id), token });
     } catch (err) {
       console.error('[Login] Error:', err);
       return res.status(500).json({ error: 'Unable to sign in right now.' });
+    }
+  });
+
+  app.post('/api/auth/logout', requireAuth, async (req, res) => {
+    try {
+      const rawToken = extractBearer(req);
+      if (rawToken?.startsWith('bb.')) {
+        const tokenHash = hashSessionToken(rawToken);
+        await db.update(userSessions).set({ revokedAt: new Date() }).where(eq(userSessions.tokenHash, tokenHash));
+      }
+      return res.json({ success: true });
+    } catch {
+      return res.json({ success: true });
+    }
+  });
+
+  app.get('/api/auth/sessions', requireAuth, async (req, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(userSessions)
+        .where(and(eq(userSessions.userId, req.authUser!.id), isNull(userSessions.revokedAt)))
+        .orderBy(desc(userSessions.lastSeenAt))
+        .limit(20);
+      return res.json(
+        rows.map((s) => ({
+          id: String(s.id),
+          device: s.device,
+          isCurrent: req.authUser?.sessionId === s.id,
+          lastSeenAt: s.lastSeenAt.toISOString(),
+          expiresAt: s.expiresAt.toISOString(),
+          createdAt: s.createdAt.toISOString(),
+        }))
+      );
+    } catch (err) {
+      console.error('[Sessions] List error:', err);
+      return res.status(500).json({ error: 'Failed to load active sessions.' });
+    }
+  });
+
+  app.delete('/api/auth/sessions/:id', requireAuth, async (req, res) => {
+    const sid = Number(req.params.id);
+    if (!Number.isFinite(sid)) return res.status(400).json({ error: 'Invalid session ID.' });
+    try {
+      await db
+        .update(userSessions)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(userSessions.id, sid), eq(userSessions.userId, req.authUser!.id)));
+      return res.json({ success: true, revokedId: String(sid) });
+    } catch (err) {
+      console.error('[Sessions] Revoke error:', err);
+      return res.status(500).json({ error: 'Failed to revoke session.' });
+    }
+  });
+
+  app.delete('/api/auth/sessions', requireAuth, async (req, res) => {
+    try {
+      const currentSid = req.authUser?.sessionId;
+      if (currentSid) {
+        await db
+          .update(userSessions)
+          .set({ revokedAt: new Date() })
+          .where(
+            and(
+              eq(userSessions.userId, req.authUser!.id),
+              isNull(userSessions.revokedAt),
+              sql`${userSessions.id} <> ${currentSid}`
+            )
+          );
+      } else {
+        await db
+          .update(userSessions)
+          .set({ revokedAt: new Date() })
+          .where(and(eq(userSessions.userId, req.authUser!.id), isNull(userSessions.revokedAt)));
+      }
+      return res.json({ success: true });
+    } catch (err) {
+      console.error('[Sessions] Revoke all error:', err);
+      return res.status(500).json({ error: 'Failed to revoke sessions.' });
     }
   });
 
@@ -637,6 +841,12 @@ async function startServer() {
       if (updated.length === 0) {
         return res.status(404).json({ error: 'Account not found.' });
       }
+
+      // Revoke all existing sessions on security-sensitive password reset
+      await db
+        .update(userSessions)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(userSessions.userId, updated[0].id), isNull(userSessions.revokedAt)));
 
       return res.json({ success: true, message: 'Password updated successfully. You can now sign in.' });
     } catch (err) {
@@ -800,6 +1010,13 @@ async function startServer() {
     }
 
     try {
+      const [targetUser] = await db
+        .select({ id: users.id, isPrivate: users.isPrivate })
+        .from(users)
+        .where(and(eq(users.id, targetId), isNull(users.deletedAt)))
+        .limit(1);
+      if (!targetUser) return res.status(404).json({ error: 'User not found.' });
+
       const [existing] = await db
         .select()
         .from(followers)
@@ -810,6 +1027,42 @@ async function startServer() {
         await db
           .delete(followers)
           .where(and(eq(followers.followerId, actor.id), eq(followers.followingId, targetId)));
+      } else if (targetUser.isPrivate) {
+        // Private account: toggle pending follow request
+        const [pendingReq] = await db
+          .select()
+          .from(followRequests)
+          .where(
+            and(
+              eq(followRequests.requesterId, actor.id),
+              eq(followRequests.targetId, targetId),
+              eq(followRequests.status, 'pending')
+            )
+          )
+          .limit(1);
+
+        if (pendingReq) {
+          await db
+            .update(followRequests)
+            .set({ status: 'canceled', decidedAt: new Date() })
+            .where(eq(followRequests.id, pendingReq.id));
+        } else {
+          await db.insert(followRequests).values({
+            requesterId: actor.id,
+            targetId,
+            status: 'pending',
+          });
+          const [notif] = await db
+            .insert(notifications)
+            .values({
+              userId: targetId,
+              sourceUserId: actor.id,
+              type: 'follow_request',
+              message: 'requested to follow you',
+            })
+            .returning();
+          broadcastRealtime('NOTIFICATION', { id: String(notif.id), type: 'follow_request', userId: String(targetId) }, [targetId]);
+        }
       } else {
         await db.insert(followers).values({ followerId: actor.id, followingId: targetId }).onConflictDoNothing();
         const [notif] = await db
@@ -829,6 +1082,227 @@ async function startServer() {
     } catch (err) {
       console.error('[Users] Follow error:', err);
       return res.status(500).json({ error: 'Failed to update follow status.' });
+    }
+  });
+
+  // --- PRIVATE FOLLOW REQUESTS, SETTINGS, MUTED KEYWORDS, GDPR DATA LIFECYCLE ---
+
+  app.get('/api/follow-requests', requireAuth, async (req, res) => {
+    try {
+      const list = await getPendingFollowRequests(req.authUser!.id);
+      return res.json(list);
+    } catch (err) {
+      console.error('[FollowRequests] List error:', err);
+      return res.status(500).json({ error: 'Failed to load follow requests.' });
+    }
+  });
+
+  app.post('/api/follow-requests/:id/approve', requireAuth, async (req, res) => {
+    const reqId = Number(req.params.id);
+    if (!Number.isFinite(reqId)) return res.status(400).json({ error: 'Invalid request ID.' });
+    try {
+      const [row] = await db
+        .select()
+        .from(followRequests)
+        .where(and(eq(followRequests.id, reqId), eq(followRequests.targetId, req.authUser!.id)))
+        .limit(1);
+      if (!row || row.status !== 'pending') {
+        return res.status(404).json({ error: 'Follow request not found.' });
+      }
+
+      await db
+        .update(followRequests)
+        .set({ status: 'approved', decidedAt: new Date() })
+        .where(eq(followRequests.id, reqId));
+
+      await db
+        .insert(followers)
+        .values({ followerId: row.requesterId, followingId: req.authUser!.id })
+        .onConflictDoNothing();
+
+      await db.insert(notifications).values({
+        userId: row.requesterId,
+        sourceUserId: req.authUser!.id,
+        type: 'follow',
+        message: 'accepted your follow request',
+      });
+      broadcastRealtime('NOTIFICATION', { type: 'follow' }, [row.requesterId]);
+
+      return res.json({ success: true, id: String(reqId), status: 'approved' });
+    } catch (err) {
+      console.error('[FollowRequests] Approve error:', err);
+      return res.status(500).json({ error: 'Failed to approve follow request.' });
+    }
+  });
+
+  app.post('/api/follow-requests/:id/decline', requireAuth, async (req, res) => {
+    const reqId = Number(req.params.id);
+    if (!Number.isFinite(reqId)) return res.status(400).json({ error: 'Invalid request ID.' });
+    try {
+      await db
+        .update(followRequests)
+        .set({ status: 'declined', decidedAt: new Date() })
+        .where(and(eq(followRequests.id, reqId), eq(followRequests.targetId, req.authUser!.id)));
+      return res.json({ success: true, id: String(reqId), status: 'declined' });
+    } catch (err) {
+      console.error('[FollowRequests] Decline error:', err);
+      return res.status(500).json({ error: 'Failed to decline follow request.' });
+    }
+  });
+
+  app.get('/api/me/settings', requireAuth, async (req, res) => {
+    try {
+      const data = await getUserSettings(req.authUser!.id);
+      return res.json(data);
+    } catch (err) {
+      console.error('[Settings] Load error:', err);
+      return res.status(500).json({ error: 'Failed to load settings.' });
+    }
+  });
+
+  app.patch('/api/me/settings', requireAuth, async (req, res) => {
+    const parsed = settingsPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid settings update.' });
+    }
+    try {
+      const updated = await upsertUserSettings(req.authUser!.id, parsed.data);
+      return res.json(updated);
+    } catch (err) {
+      console.error('[Settings] Update error:', err);
+      return res.status(500).json({ error: 'Failed to save settings.' });
+    }
+  });
+
+  app.get('/api/mutes/keywords', requireAuth, async (req, res) => {
+    try {
+      const list = await getActiveMutedKeywords(req.authUser!.id);
+      return res.json(list);
+    } catch (err) {
+      console.error('[Mutes] List keywords error:', err);
+      return res.status(500).json({ error: 'Failed to load muted keywords.' });
+    }
+  });
+
+  app.post('/api/mutes/keywords', requireAuth, async (req, res) => {
+    const parsed = mutedKeywordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid keyword.' });
+    }
+    try {
+      const expiresAt =
+        parsed.data.durationHours && parsed.data.durationHours > 0
+          ? new Date(Date.now() + parsed.data.durationHours * 3600 * 1000)
+          : null;
+      const [created] = await db
+        .insert(mutedKeywords)
+        .values({
+          userId: req.authUser!.id,
+          keyword: parsed.data.keyword.toLowerCase(),
+          expiresAt,
+        })
+        .returning();
+      return res.status(201).json({
+        id: String(created.id),
+        keyword: created.keyword,
+        expiresAt: created.expiresAt ? created.expiresAt.toISOString() : null,
+        createdAt: created.createdAt.toISOString(),
+      });
+    } catch (err) {
+      console.error('[Mutes] Add keyword error:', err);
+      return res.status(500).json({ error: 'Failed to mute keyword.' });
+    }
+  });
+
+  app.delete('/api/mutes/keywords/:id', requireAuth, async (req, res) => {
+    const kwId = Number(req.params.id);
+    if (!Number.isFinite(kwId)) return res.status(400).json({ error: 'Invalid keyword ID.' });
+    try {
+      await db
+        .delete(mutedKeywords)
+        .where(and(eq(mutedKeywords.id, kwId), eq(mutedKeywords.userId, req.authUser!.id)));
+      return res.json({ success: true });
+    } catch (err) {
+      console.error('[Mutes] Delete keyword error:', err);
+      return res.status(500).json({ error: 'Failed to remove muted keyword.' });
+    }
+  });
+
+  app.get('/api/me/export', requireAuth, async (req, res) => {
+    try {
+      const data = await buildUserDataExport(req.authUser!.id);
+      await db.insert(userDataRequests).values({
+        userId: req.authUser!.id,
+        requestType: 'export',
+        status: 'completed',
+        completedAt: new Date(),
+      });
+      res.setHeader('Content-Disposition', 'attachment; filename="bellbird-data-export.json"');
+      return res.json(data);
+    } catch (err) {
+      console.error('[DataExport] Error:', err);
+      return res.status(500).json({ error: 'Failed to prepare data export.' });
+    }
+  });
+
+  app.get('/api/me/data-requests', requireAuth, async (req, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(userDataRequests)
+        .where(eq(userDataRequests.userId, req.authUser!.id))
+        .orderBy(desc(userDataRequests.createdAt))
+        .limit(20);
+      return res.json(
+        rows.map((r) => ({
+          id: String(r.id),
+          requestType: r.requestType,
+          status: r.status,
+          createdAt: r.createdAt.toISOString(),
+          completedAt: r.completedAt ? r.completedAt.toISOString() : null,
+        }))
+      );
+    } catch (err) {
+      console.error('[DataRequests] List error:', err);
+      return res.status(500).json({ error: 'Failed to load data requests.' });
+    }
+  });
+
+  app.post('/api/me/data-requests', requireAuth, async (req, res) => {
+    const parsed = dataRequestSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid request type.' });
+
+    try {
+      const actor = req.authUser!;
+      const [created] = await db
+        .insert(userDataRequests)
+        .values({
+          userId: actor.id,
+          requestType: parsed.data.requestType,
+          status: parsed.data.requestType === 'delete' ? 'pending' : 'completed',
+          completedAt: parsed.data.requestType === 'delete' ? null : new Date(),
+        })
+        .returning();
+
+      if (parsed.data.requestType === 'deactivate') {
+        await db.update(users).set({ accountStatus: 'deactivated' }).where(eq(users.id, actor.id));
+        await db
+          .update(userSessions)
+          .set({ revokedAt: new Date() })
+          .where(and(eq(userSessions.userId, actor.id), isNull(userSessions.revokedAt)));
+      } else if (parsed.data.requestType === 'delete') {
+        await db.update(users).set({ accountStatus: 'deletion_pending' }).where(eq(users.id, actor.id));
+      }
+
+      return res.status(201).json({
+        id: String(created.id),
+        requestType: created.requestType,
+        status: created.status,
+        createdAt: created.createdAt.toISOString(),
+      });
+    } catch (err) {
+      console.error('[DataRequests] Create error:', err);
+      return res.status(500).json({ error: 'Failed to submit data request.' });
     }
   });
 
@@ -937,14 +1411,17 @@ async function startServer() {
     try {
       const limit = Number(req.query.limit) || 20;
       const offset = Number(req.query.offset) || 0;
+      const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : null;
       const authorId = req.query.authorId ? Number(req.query.authorId) : null;
       const feed = req.query.feed === 'following' ? 'following' : 'for-you';
       const result = await getFeedPosts({
         viewerId: req.authUser?.id,
+        viewerUsername: req.authUser?.username,
         authorId: Number.isFinite(authorId) ? authorId : null,
         feed,
         limit,
         offset,
+        cursor,
       });
       if (req.query.paginated === 'true') {
         return res.json(result);
@@ -956,12 +1433,37 @@ async function startServer() {
     }
   });
 
+  app.post('/api/feed/reset-recommendations', requireAuth, async (req, res) => {
+    try {
+      await db.delete(postFeedback).where(eq(postFeedback.userId, req.authUser!.id));
+      return res.json({ success: true, message: 'Feed recommendation signals reset.' });
+    } catch (err) {
+      console.error('[Feed] Reset error:', err);
+      return res.status(500).json({ error: 'Failed to reset recommendations.' });
+    }
+  });
+
+  app.post('/api/posts/:id/not-interested', requireAuth, async (req, res) => {
+    const postId = Number(req.params.id);
+    if (!Number.isFinite(postId)) return res.status(400).json({ error: 'Invalid post ID.' });
+    try {
+      await db
+        .insert(postFeedback)
+        .values({ userId: req.authUser!.id, postId, feedbackType: 'not_interested' })
+        .onConflictDoNothing();
+      return res.json({ success: true, postId: String(postId) });
+    } catch (err) {
+      console.error('[Posts] Not interested error:', err);
+      return res.status(500).json({ error: 'Failed to record feed feedback.' });
+    }
+  });
+
   app.get('/api/posts/:id', optionalAuth, async (req, res) => {
     const postId = Number(req.params.id);
     if (!Number.isFinite(postId)) return res.status(400).json({ error: 'Invalid post ID.' });
     try {
-      const post = await getPostById(postId, req.authUser?.id);
-      if (!post) return res.status(404).json({ error: 'Post not found.' });
+      const post = await getPostById(postId, req.authUser?.id, req.authUser?.username);
+      if (!post) return res.status(404).json({ error: 'Post not found or restricted.' });
       const postComments = await getPostComments(postId, req.authUser?.id);
       return res.json({ post, comments: postComments });
     } catch (err) {
@@ -981,7 +1483,12 @@ async function startServer() {
     const quotedPostId =
       parsed.data.quotedPostId && /^\d+$/.test(parsed.data.quotedPostId) ? Number(parsed.data.quotedPostId) : null;
 
-    if (mediaUrl) {
+    const mediaItems = parsed.data.mediaItems || [];
+    for (const item of mediaItems) {
+      const check = validateMediaPayload(item.url, item.type);
+      if (!check.valid) return res.status(400).json({ error: check.error });
+    }
+    if (mediaUrl && mediaItems.length === 0) {
       const check = validateMediaPayload(mediaUrl, mediaType);
       if (!check.valid) return res.status(400).json({ error: check.error });
     }
@@ -990,12 +1497,17 @@ async function startServer() {
       const { post, mentionedUserIds, quotedAuthorId } = await createPostWithEntities({
         userId: req.authUser!.id,
         content: parsed.data.content,
+        visibility: parsed.data.visibility,
         mediaUrl,
         mediaType,
+        altText: parsed.data.altText || null,
+        mediaItems: mediaItems.length > 0 ? mediaItems : undefined,
         quotedPostId,
       });
 
-      broadcastRealtime('NEW_POST', post);
+      if (post.visibility === 'public' && !req.authUser!.isPrivate) {
+        broadcastRealtime('NEW_POST', post);
+      }
       if (mentionedUserIds.length > 0) {
         broadcastRealtime('NOTIFICATION', { type: 'mention', postId: post.id }, mentionedUserIds);
       }

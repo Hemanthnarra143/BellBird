@@ -5,6 +5,7 @@ import {
   integer,
   boolean,
   timestamp,
+  jsonb,
   primaryKey,
   index,
   uniqueIndex,
@@ -23,6 +24,7 @@ export const users = pgTable(
     passwordHash: text('password_hash'),
     provider: text('provider').notNull().default('password'),
     role: text('role').notNull().default('user'), // 'user' | 'moderator' | 'admin'
+    accountStatus: text('account_status').notNull().default('active'), // 'active' | 'limited' | 'suspended' | 'deactivated' | 'deletion_pending'
     isVerified: boolean('is_verified').notNull().default(false),
     isPrivate: boolean('is_private').notNull().default(false),
     isSuspended: boolean('is_suspended').notNull().default(false),
@@ -47,10 +49,92 @@ export const profiles = pgTable('profiles', {
   coverImage: text('cover_image'),
   location: text('location'),
   website: text('website'),
+  locale: text('locale').notNull().default('en-US'),
+  timezone: text('timezone').notNull().default('UTC'),
   badgeType: text('badge_type').notNull().default('blue'), // 'blue' | 'gold' | 'silver'
   profileVisits: integer('profile_visits').notNull().default(0),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+export interface PrivacySettingsJson {
+  discoverable: boolean;
+  messageRequests: 'everyone' | 'followers' | 'none';
+  whoCanReply: 'everyone' | 'followers' | 'mentioned';
+  allowMentions: boolean;
+  showPresence: boolean;
+}
+
+export interface NotificationSettingsJson {
+  likes: boolean;
+  replies: boolean;
+  reposts: boolean;
+  quotes: boolean;
+  follows: boolean;
+  mentions: boolean;
+  messages: boolean;
+  quietHoursEnabled: boolean;
+  quietHoursStart: string;
+  quietHoursEnd: string;
+}
+
+export interface AccessibilitySettingsJson {
+  reducedMotion: boolean;
+  highContrast: boolean;
+  fontScale: 'default' | 'large';
+}
+
+export const userSettings = pgTable('user_settings', {
+  userId: integer('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  theme: text('theme').notNull().default('light'),
+  language: text('language').notNull().default('en'),
+  privacyJson: jsonb('privacy_json').$type<PrivacySettingsJson>().notNull().default({
+    discoverable: true,
+    messageRequests: 'everyone',
+    whoCanReply: 'everyone',
+    allowMentions: true,
+    showPresence: true,
+  }),
+  notificationsJson: jsonb('notifications_json').$type<NotificationSettingsJson>().notNull().default({
+    likes: true,
+    replies: true,
+    reposts: true,
+    quotes: true,
+    follows: true,
+    mentions: true,
+    messages: true,
+    quietHoursEnabled: false,
+    quietHoursStart: '22:00',
+    quietHoursEnd: '07:00',
+  }),
+  accessibilityJson: jsonb('accessibility_json').$type<AccessibilitySettingsJson>().notNull().default({
+    reducedMotion: false,
+    highContrast: false,
+    fontScale: 'default',
+  }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const userSessions = pgTable(
+  'user_sessions',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    device: text('device').notNull().default('Web browser'),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('user_sessions_user_id_idx').on(table.userId),
+    uniqueIndex('user_sessions_token_hash_idx').on(table.tokenHash),
+  ]
+);
 
 export const posts = pgTable(
   'posts',
@@ -60,6 +144,7 @@ export const posts = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     content: text('content').notNull(),
+    visibility: text('visibility').notNull().default('public'), // 'public' | 'followers' | 'mentioned'
     parentPostId: integer('parent_post_id'),
     quotedPostId: integer('quoted_post_id'),
     impressions: integer('impressions').notNull().default(1),
@@ -70,6 +155,7 @@ export const posts = pgTable(
   (table) => [
     index('posts_user_id_idx').on(table.userId),
     index('posts_created_at_idx').on(table.createdAt),
+    index('posts_visibility_idx').on(table.visibility),
   ]
 );
 
@@ -82,6 +168,8 @@ export const postMedia = pgTable(
       .references(() => posts.id, { onDelete: 'cascade' }),
     mediaUrl: text('media_url').notNull(),
     mediaType: text('media_type').notNull().default('image'), // 'image' | 'video' | 'gif'
+    altText: text('alt_text'),
+    sortOrder: integer('sort_order').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index('post_media_post_id_idx').on(table.postId)]
@@ -102,6 +190,70 @@ export const followers = pgTable(
     primaryKey({ columns: [table.followerId, table.followingId] }),
     index('followers_following_id_idx').on(table.followingId),
   ]
+);
+
+export const followRequests = pgTable(
+  'follow_requests',
+  {
+    id: serial('id').primaryKey(),
+    requesterId: integer('requester_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    targetId: integer('target_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    status: text('status').notNull().default('pending'), // 'pending' | 'approved' | 'declined' | 'canceled'
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('follow_requests_target_idx').on(table.targetId),
+    index('follow_requests_requester_idx').on(table.requesterId),
+  ]
+);
+
+export const mutedKeywords = pgTable(
+  'muted_keywords',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    keyword: text('keyword').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('muted_keywords_user_id_idx').on(table.userId)]
+);
+
+export const postFeedback = pgTable(
+  'post_feedback',
+  {
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    postId: integer('post_id')
+      .notNull()
+      .references(() => posts.id, { onDelete: 'cascade' }),
+    feedbackType: text('feedback_type').notNull().default('not_interested'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.postId] })]
+);
+
+export const userDataRequests = pgTable(
+  'user_data_requests',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    requestType: text('request_type').notNull(), // 'export' | 'deactivate' | 'delete'
+    status: text('status').notNull().default('completed'), // 'pending' | 'completed' | 'canceled'
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (table) => [index('user_data_requests_user_id_idx').on(table.userId)]
 );
 
 export const likes = pgTable(
@@ -210,7 +362,7 @@ export const notifications = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     sourceUserId: integer('source_user_id').references(() => users.id, { onDelete: 'set null' }),
-    type: text('type').notNull(), // 'like' | 'comment' | 'follow' | 'mention' | 'repost' | 'quote' | 'system'
+    type: text('type').notNull(), // 'like' | 'comment' | 'follow' | 'follow_request' | 'mention' | 'repost' | 'quote' | 'system'
     postId: integer('post_id').references(() => posts.id, { onDelete: 'set null' }),
     message: text('message'),
     isRead: boolean('is_read').notNull().default(false),
@@ -402,6 +554,11 @@ export const usersRelations = relations(users, ({ one, many }) => ({
     fields: [users.id],
     references: [profiles.userId],
   }),
+  settings: one(userSettings, {
+    fields: [users.id],
+    references: [userSettings.userId],
+  }),
+  sessions: many(userSessions),
   posts: many(posts),
   comments: many(comments),
   likes: many(likes),

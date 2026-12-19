@@ -12,9 +12,9 @@ on:
         required: false
         default: ''
       version_name:
-        description: 'Android versionName (e.g. 1.0.2)'
+        description: 'Android versionName (e.g. 1.0.4)'
         required: false
-        default: '1.0.2'
+        default: '1.0.4'
   push:
     branches:
       - main
@@ -82,11 +82,11 @@ jobs:
           DOMAIN=$(echo "$TARGET_URL" | sed -e 's|^[^/]*//||' -e 's|/.*$||')
           VER_CODE="${{ github.event.inputs.version_code }}"
           if [ -z "$VER_CODE" ]; then
-            VER_CODE=$(( ${{ github.run_number }} + 2 ))
+            VER_CODE=$(( ${{ github.run_number }} + 4 ))
           fi
-          VER_NAME="${{ github.event.inputs.version_name || '1.0.2' }}"
+          VER_NAME="${{ github.event.inputs.version_name || '1.0.4' }}"
 
-          echo "Building com.bellbird.myapp v${VER_NAME} (versionCode ${VER_CODE}) for host ${DOMAIN}"
+          echo "Building studio.ai.bellbird.social v${VER_NAME} (versionCode ${VER_CODE}) for host ${DOMAIN}"
 
           gradle -p android bundleRelease --no-daemon \
             -PAPP_HOST="$DOMAIN" \

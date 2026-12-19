@@ -31,6 +31,7 @@ import TranslationHeaderWidget from '../components/TranslationHeaderWidget';
 import VerifiedBadge from '../components/VerifiedBadge';
 import { safeAvatarSrc } from '../utils/avatarFallback';
 import { useSeo } from '../hooks/useSeo';
+import { trackSeoEvent } from '../lib/seoAnalytics';
 import clsx from 'clsx';
 
 function getSafeExternalUrl(raw?: string | null): string | null {
@@ -47,12 +48,12 @@ function getSafeExternalUrl(raw?: string | null): string | null {
   }
 }
 
-export default function Profile() {
+export default function Profile({ handleOverride }: { handleOverride?: string } = {}) {
   const { id } = useParams();
   const navigate = useNavigate();
   const currentUser = useAuthStore((state) => state.user);
   const updateUser = useAuthStore((state) => state.updateUser);
-  const profileId = id || currentUser?.id || 'me';
+  const profileId = handleOverride || id || currentUser?.id || 'me';
 
   const [profile, setProfile] = useState<any>(null);
   const [posts, setPosts] = useState<Post[]>([]);
@@ -66,7 +67,18 @@ export default function Profile() {
   const [followListUsers, setFollowListUsers] = useState<any[]>([]);
   const [followListLoading, setFollowListLoading] = useState(false);
 
-  const isIndexableProfile = Boolean(profile && !profile.isPrivate);
+  const hasProfileSubstance = Boolean(
+    profile &&
+      ((typeof profile.bio === 'string' && profile.bio.trim().length >= 10) ||
+        posts.length > 0 ||
+        profile.isVerified)
+  );
+  const isIndexableProfile = Boolean(
+    profile && !profile.isPrivate && !profile.isBanned && !profile.isSuspended && hasProfileSubstance
+  );
+  const canonicalProfilePath = profile?.username
+    ? `/@${encodeURIComponent(profile.username)}`
+    : undefined;
   const profileHttpAvatar =
     profile?.avatar && /^https?:\/\//i.test(profile.avatar) ? profile.avatar : null;
 
@@ -79,31 +91,43 @@ export default function Profile() {
       : profile
       ? `Follow ${profile.name} (@${profile.username}) on BellBird for real-time posts, photos, and conversations.`
       : 'Explore creators and conversations on BellBird.',
-    canonicalPath: profile?.id ? `/profile/${profile.id}` : undefined,
+    canonicalPath: canonicalProfilePath,
     ogType: 'profile',
     image: profileHttpAvatar,
     imageAlt: profile ? `${profile.name} (@${profile.username}) on BellBird` : undefined,
     noIndex: !loading && !isIndexableProfile,
-    jsonLd: isIndexableProfile && profile
-      ? {
-          '@context': 'https://schema.org',
-          '@type': 'ProfilePage',
-          url: `${window.location.origin}/profile/${profile.id}`,
-          mainEntity: {
-            '@type': 'Person',
-            name: profile.name,
-            alternateName: `@${profile.username}`,
-            ...(profile.bio ? { description: profile.bio } : {}),
-            url: `${window.location.origin}/profile/${profile.id}`,
-            ...(profileHttpAvatar ? { image: profileHttpAvatar } : {}),
-            interactionStatistic: {
-              '@type': 'InteractionCounter',
-              interactionType: 'https://schema.org/FollowAction',
-              userInteractionCount: profile.followers || 0,
-            },
-          },
-        }
-      : null,
+    jsonLd:
+      isIndexableProfile && profile && canonicalProfilePath
+        ? {
+            '@context': 'https://schema.org',
+            '@graph': [
+              {
+                '@type': 'ProfilePage',
+                url: `${window.location.origin}${canonicalProfilePath}`,
+                mainEntity: {
+                  '@type': 'Person',
+                  name: profile.name,
+                  alternateName: `@${profile.username}`,
+                  ...(profile.bio ? { description: profile.bio } : {}),
+                  url: `${window.location.origin}${canonicalProfilePath}`,
+                  ...(profileHttpAvatar ? { image: profileHttpAvatar } : {}),
+                  interactionStatistic: {
+                    '@type': 'InteractionCounter',
+                    interactionType: 'https://schema.org/FollowAction',
+                    userInteractionCount: profile.followers || 0,
+                  },
+                },
+              },
+              {
+                '@type': 'BreadcrumbList',
+                itemListElement: [
+                  { '@type': 'ListItem', position: 1, name: 'Home', item: `${window.location.origin}/` },
+                  { '@type': 'ListItem', position: 2, name: `@${profile.username}` },
+                ],
+              },
+            ],
+          }
+        : null,
   });
 
   const { isRealtimeActive, targetLanguage, translateText } = useTranslationStore();
@@ -219,10 +243,14 @@ export default function Profile() {
 
   const handleFollowToggle = async () => {
     if (!profile?.id) return;
+    const wasFollowing = Boolean(profile.isFollowing);
     const res = await apiFetch(`/api/users/${profile.id}/follow`, { method: 'POST' });
     if (res.ok) {
       const updated = await res.json();
       setProfile((prev: any) => ({ ...prev, ...updated }));
+      if (!wasFollowing) {
+        trackSeoEvent('activation_event', { target: 'follow' });
+      }
     }
   };
 

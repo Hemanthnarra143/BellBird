@@ -2058,14 +2058,17 @@ function truncateText(text2, maxLen) {
   return `${clean.slice(0, Math.max(0, maxLen - 1)).trimEnd()}\u2026`;
 }
 function resolveAppOrigin(req) {
+  const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  const proto = forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : req.protocol || "https";
+  const reqHost = req.get("x-forwarded-host")?.split(",")[0]?.trim() || req.get("host") || "";
+  if (reqHost && !/^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(reqHost)) {
+    return `${proto}://${reqHost}`.replace(/\/+$/, "");
+  }
   const configured = process.env.APP_URL?.trim();
   if (configured && /^https?:\/\/[^/\s]+/i.test(configured)) {
     return configured.replace(/\/+$/, "");
   }
-  const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim();
-  const proto = forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : req.protocol || "https";
-  const host = req.get("x-forwarded-host")?.split(",")[0]?.trim() || req.get("host") || "localhost:3000";
-  return `${proto}://${host}`.replace(/\/+$/, "");
+  return `${proto}://${reqHost || "localhost:3000"}`.replace(/\/+$/, "");
 }
 function buildRobotsTxt(origin) {
   return [
@@ -5021,17 +5024,34 @@ ${trimmed}`;
     const staticRoot = fs.existsSync(clientPath) ? clientPath : distPath;
     const indexPath = fs.existsSync(path.join(staticRoot, "index.html")) ? path.join(staticRoot, "index.html") : path.join(distPath, "index.html");
     const cachedIndexHtml = fs.existsSync(indexPath) ? fs.readFileSync(indexPath, "utf8") : null;
+    app.get("/sw.js", (_req, res) => {
+      const swPath = fs.existsSync(path.join(staticRoot, "sw.js")) ? path.join(staticRoot, "sw.js") : path.resolve(process.cwd(), "public", "sw.js");
+      if (fs.existsSync(swPath)) {
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        res.setHeader("Service-Worker-Allowed", "/");
+        return res.sendFile(swPath);
+      }
+      return res.status(404).type("text/plain").send("Service worker not found");
+    });
     app.use(
       "/assets",
       express.static(path.join(staticRoot, "assets"), {
         maxAge: "1y",
-        immutable: true
+        immutable: true,
+        fallthrough: false
       })
     );
+    app.use("/assets", (_err, _req, res, _next) => {
+      return res.status(404).type("text/plain").send("Asset not found");
+    });
     app.use(express.static(staticRoot, { dotfiles: "allow", index: false }));
     app.use(async (req, res, next) => {
       if (req.method !== "GET" && req.method !== "HEAD") {
         return next();
+      }
+      if (req.path.startsWith("/api/") || req.path.startsWith("/assets/") || req.path.startsWith("/ws") || /\.[a-zA-Z0-9]{2,8}$/.test(req.path)) {
+        return res.status(404).type("text/plain").send("Not Found");
       }
       if (!cachedIndexHtml) {
         return res.status(404).send("Not Found");
@@ -5041,13 +5061,14 @@ ${trimmed}`;
         const seo = await resolveRouteSeo(req.path, origin);
         const html = injectSeoIntoHtml(cachedIndexHtml, seo);
         res.setHeader("Content-Type", "text/html; charset=utf-8");
-        res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
+        res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
         res.setHeader("Link", `<${seo.canonicalUrl}>; rel="canonical"`);
         if (seo.noIndex) {
           res.setHeader("X-Robots-Tag", "noindex, nofollow");
         }
         return res.status(200).send(html);
       } catch {
+        res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
         return res.status(200).type("html").send(cachedIndexHtml);
       }
     });

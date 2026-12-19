@@ -35,29 +35,61 @@ export function useRealtimeSync() {
   const incrementUnreadNotifications = useAuthStore((state) => state.incrementUnreadNotifications);
   const setOnlineUserIds = useAuthStore((state) => state.setOnlineUserIds);
 
-  // Sync Firebase Auth session across reloads
+  // Sync Firebase Auth session across reloads (with fallback timeout so boot never stalls)
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      if (fbUser) {
-        try {
-          const idToken = await fbUser.getIdToken();
-          const res = await fetch('/api/auth/me', {
-            headers: { Authorization: `Bearer ${idToken}` },
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (data.user) {
-              login(data.user, idToken);
-              return;
+    let settled = false;
+    const finishBoot = () => {
+      if (!settled) {
+        settled = true;
+        setAuthReady(true);
+      }
+    };
+
+    const bootTimeout = setTimeout(finishBoot, 2500);
+
+    let unsubscribe = () => {};
+    try {
+      unsubscribe = onAuthStateChanged(
+        auth,
+        async (fbUser) => {
+          if (fbUser) {
+            try {
+              const idToken = await fbUser.getIdToken();
+              const res = await fetch('/api/auth/me', {
+                headers: { Authorization: `Bearer ${idToken}` },
+              });
+              if (res.ok) {
+                const data = await res.json();
+                if (data.user) {
+                  settled = true;
+                  clearTimeout(bootTimeout);
+                  login(data.user, idToken);
+                  return;
+                }
+              }
+            } catch (err) {
+              console.warn('[AuthSync] Could not sync Firebase session:', err);
             }
           }
-        } catch (err) {
-          console.warn('[AuthSync] Could not sync Firebase session:', err);
+          clearTimeout(bootTimeout);
+          finishBoot();
+        },
+        (err) => {
+          console.warn('[AuthSync] Auth listener error:', err);
+          clearTimeout(bootTimeout);
+          finishBoot();
         }
-      }
-      setAuthReady(true);
-    });
-    return () => unsubscribe();
+      );
+    } catch (err) {
+      console.warn('[AuthSync] Failed to attach auth listener:', err);
+      clearTimeout(bootTimeout);
+      finishBoot();
+    }
+
+    return () => {
+      clearTimeout(bootTimeout);
+      unsubscribe();
+    };
   }, [login, setAuthReady]);
 
   // Hydrate bookmarks & unread notification badge when logged in

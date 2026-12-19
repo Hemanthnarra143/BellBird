@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { signOut } from 'firebase/auth';
 import { formatDistanceToNow } from 'date-fns';
 import {
@@ -20,15 +20,40 @@ import {
   LogOut,
   VolumeX,
   Ban,
+  Scale,
+  FileText,
+  ChevronRight,
+  Globe,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { auth } from '../lib/firebase';
 import { useAuthStore } from '../store/useStore';
 import { applyAccessibilityPrefs } from '../utils/accessibility';
 import { safeAvatarSrc } from '../utils/avatarFallback';
+import LegalDocumentViewer from '../components/LegalDocumentViewer';
+import SeoSettingsManager from '../components/SeoSettingsManager';
 import clsx from 'clsx';
 
-type SectionId = 'privacy' | 'notifications' | 'accessibility' | 'sessions' | 'data';
+type SectionId =
+  | 'privacy'
+  | 'notifications'
+  | 'accessibility'
+  | 'sessions'
+  | 'data'
+  | 'seo'
+  | 'terms'
+  | 'privacy-policy';
+
+const VALID_SECTIONS: SectionId[] = [
+  'privacy',
+  'notifications',
+  'accessibility',
+  'sessions',
+  'data',
+  'seo',
+  'terms',
+  'privacy-policy',
+];
 
 interface SettingsPayload {
   theme: string;
@@ -160,14 +185,44 @@ function ToggleRow({
   );
 }
 
-export default function Settings() {
+export default function Settings({ initialSection }: { initialSection?: SectionId } = {}) {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const theme = useAuthStore((s) => s.theme);
   const setTheme = useAuthStore((s) => s.setTheme);
   const updateUser = useAuthStore((s) => s.updateUser);
   const logout = useAuthStore((s) => s.logout);
 
-  const [section, setSection] = useState<SectionId>('privacy');
+  const queryTab = searchParams.get('tab') as SectionId | null;
+  const resolvedInitial: SectionId =
+    initialSection && VALID_SECTIONS.includes(initialSection)
+      ? initialSection
+      : queryTab && VALID_SECTIONS.includes(queryTab)
+      ? queryTab
+      : 'privacy';
+
+  const [section, setSection] = useState<SectionId>(resolvedInitial);
+
+  useEffect(() => {
+    if (initialSection && VALID_SECTIONS.includes(initialSection)) {
+      setSection(initialSection);
+    } else if (queryTab && VALID_SECTIONS.includes(queryTab)) {
+      setSection(queryTab);
+    }
+  }, [initialSection, queryTab]);
+
+  const handleSelectSection = (next: SectionId) => {
+    setSection(next);
+    if (next === 'seo') {
+      navigate('/settings/seo');
+    } else if (next === 'terms') {
+      navigate('/settings/terms');
+    } else if (next === 'privacy-policy') {
+      navigate('/settings/privacy-policy');
+    } else {
+      navigate(`/settings?tab=${next}`);
+    }
+  };
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
   const [keywords, setKeywords] = useState<MutedKeywordItem[]>([]);
   const [blocks, setBlocks] = useState<BlockItem[]>([]);
@@ -395,6 +450,9 @@ export default function Settings() {
     { id: 'accessibility', label: 'Display & accessibility', icon: Eye },
     { id: 'sessions', label: 'Sessions', icon: Monitor },
     { id: 'data', label: 'Your data', icon: Database },
+    { id: 'seo', label: 'SEO settings', icon: Globe },
+    { id: 'terms', label: 'Terms & Conditions', icon: Scale },
+    { id: 'privacy-policy', label: 'Privacy Policy', icon: FileText },
   ];
 
   return (
@@ -402,9 +460,11 @@ export default function Settings() {
       <header className="sticky top-0 z-20 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-5 py-3.5">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h1 className="text-lg font-bold text-[#0A192F] dark:text-white leading-tight">Settings</h1>
+            <h1 className="text-lg font-bold text-[#0A192F] dark:text-white leading-tight">
+              Privacy &amp; Settings
+            </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Privacy, notifications, accessibility, active devices, and data rights
+              Privacy controls, notifications, accessibility, data rights, SEO settings, Terms &amp; Conditions, and global Privacy Policy
             </p>
           </div>
           {savingMsg && (
@@ -424,9 +484,9 @@ export default function Settings() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setSection(tab.id)}
+                onClick={() => handleSelectSection(tab.id)}
                 className={clsx(
-                  'relative shrink-0 inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                  'relative shrink-0 min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
                   active
                     ? 'text-[#1769FF]'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -646,6 +706,56 @@ export default function Settings() {
                     )}
                   </div>
                 )}
+              </section>
+
+              {/* Legal & Global Government Regulations */}
+              <section className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5">
+                <h2 className="text-sm font-bold text-[#0A192F] dark:text-white mb-1">
+                  Legal &amp; global government regulations
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+                  Review BellBird&apos;s Terms &amp; Conditions and Privacy Policy tailored to each country&apos;s government regulations.
+                </p>
+
+                <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectSection('terms')}
+                    className="w-full min-h-[56px] py-3 flex items-center justify-between gap-3 text-left hover:text-[#1769FF] transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Scale size={17} className="text-[#1769FF] shrink-0" aria-hidden="true" />
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[#0A192F] dark:text-white">
+                          Terms &amp; Conditions Page
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          Country-specific user agreement, IT Rules, DSA, Online Safety &amp; consumer rights
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight size={17} className="text-slate-400 shrink-0" aria-hidden="true" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSelectSection('privacy-policy')}
+                    className="w-full min-h-[56px] py-3 flex items-center justify-between gap-3 text-left hover:text-[#1769FF] transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <FileText size={17} className="text-[#1769FF] shrink-0" aria-hidden="true" />
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[#0A192F] dark:text-white">
+                          Privacy Policy Page
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          GDPR, DPDP Act, CCPA/CPRA, LGPD, APPI, PIPA, PDPA, POPIA &amp; all global jurisdictions
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight size={17} className="text-slate-400 shrink-0" aria-hidden="true" />
+                  </button>
+                </div>
               </section>
             </>
           )}
@@ -1033,6 +1143,31 @@ export default function Settings() {
                 </div>
               </section>
             </div>
+          )}
+
+          {/* SEO SETTINGS (ALL-PAGE 8-FIELD REGISTRY) */}
+          {section === 'seo' && <SeoSettingsManager />}
+
+          {/* TERMS & CONDITIONS PAGE (ALL COUNTRIES GOVERNMENT REGULATIONS) */}
+          {section === 'terms' && (
+            <LegalDocumentViewer
+              docType="terms"
+              defaultLocale={settings.locale}
+              onSwitchDoc={(next) =>
+                handleSelectSection(next === 'privacy' ? 'privacy-policy' : 'terms')
+              }
+            />
+          )}
+
+          {/* PRIVACY POLICY PAGE (ALL COUNTRIES GOVERNMENT REGULATIONS) */}
+          {section === 'privacy-policy' && (
+            <LegalDocumentViewer
+              docType="privacy"
+              defaultLocale={settings.locale}
+              onSwitchDoc={(next) =>
+                handleSelectSection(next === 'privacy' ? 'privacy-policy' : 'terms')
+              }
+            />
           )}
         </div>
       )}

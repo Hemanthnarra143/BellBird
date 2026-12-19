@@ -4,6 +4,8 @@ import { ArrowLeft, Shield, FileText, Scale, MessageSquareWarning, CheckCircle2 
 import { useAuthStore } from '../store/useStore';
 import { apiFetch } from '../lib/api';
 import { useSeo } from '../hooks/useSeo';
+import { findPageSeoRecord } from '../seo/seoCatalog';
+import LegalDocumentViewer from '../components/LegalDocumentViewer';
 import clsx from 'clsx';
 
 type PolicySection = 'guidelines' | 'privacy' | 'terms' | 'appeals';
@@ -17,29 +19,39 @@ interface MyReport {
   createdAt: string;
 }
 
-export default function Policies() {
+export default function Policies({ forcedSection }: { forcedSection?: PolicySection } = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const user = useAuthStore((state) => state.user);
 
-  const initial = (searchParams.get('section') as PolicySection) || 'guidelines';
+  const initial = forcedSection || (searchParams.get('section') as PolicySection) || 'guidelines';
   const [section, setSection] = useState<PolicySection>(initial);
   const [myReports, setMyReports] = useState<MyReport[]>([]);
   const [appealReportId, setAppealReportId] = useState<string>('');
   const [appealNote, setAppealNote] = useState('');
   const [appealSent, setAppealSent] = useState(false);
 
+  const canonicalPath =
+    forcedSection === 'terms'
+      ? '/terms'
+      : forcedSection === 'privacy'
+      ? '/privacy-policy'
+      : '/policies';
+  const seoRecord = findPageSeoRecord(canonicalPath);
+
   useSeo({
-    title: 'Community Guidelines, Privacy & Terms – BellBird',
+    title: seoRecord?.titleTag || 'BellBird Community Guidelines, Privacy & Legal Policies',
     description:
-      'Review BellBird community guidelines, privacy protections, content moderation standards, and terms of service.',
-    canonicalPath: '/policies',
+      seoRecord?.metaDescription ||
+      'Review BellBird community guidelines, privacy protections, content moderation standards, appeals, and global legal policies.',
+    canonicalPath,
     ogType: 'website',
+    noIndex: seoRecord ? !seoRecord.indexable : false,
     jsonLd: {
       '@context': 'https://schema.org',
       '@type': 'WebPage',
-      name: 'BellBird Community Guidelines, Privacy & Terms',
-      url: `${window.location.origin}/policies`,
+      name: seoRecord?.titleTag || 'BellBird Community Guidelines, Privacy & Legal Policies',
+      url: `${window.location.origin}${canonicalPath}`,
     },
   });
 
@@ -47,8 +59,10 @@ export default function Policies() {
     const s = searchParams.get('section') as PolicySection;
     if (s && ['guidelines', 'privacy', 'terms', 'appeals'].includes(s)) {
       setSection(s);
+    } else if (forcedSection) {
+      setSection(forcedSection);
     }
-  }, [searchParams]);
+  }, [searchParams, forcedSection]);
 
   useEffect(() => {
     if (!user || section !== 'appeals') return;
@@ -154,46 +168,17 @@ export default function Policies() {
           )}
 
           {section === 'privacy' && (
-            <>
-              <h2 className="text-xl font-bold text-[#0A192F] dark:text-white">Privacy Policy</h2>
-              <p>
-                We collect only the information needed to operate your account, deliver posts and real-time messages, and keep the community safe.
-              </p>
-              <ul className="list-disc pl-5 space-y-2">
-                <li>
-                  <strong>Data Minimization &amp; Protection:</strong> Passwords are stored using salted cryptographic hashing. Access tokens are never stored in plain browser storage.
-                </li>
-                <li>
-                  <strong>Account Visibility:</strong> Switch between Public and Private account visibility anytime from your Profile page.
-                </li>
-                <li>
-                  <strong>India DPDP Act 2023 &amp; Global Privacy Rights:</strong> Users may request access, correction, or deletion of personal data and withdraw consent at any time.
-                </li>
-                <li>
-                  <strong>IT Rules Grievance Redressal:</strong> Reports regarding unlawful content or account actions are reviewed by our moderation team with clear appeal pathways.
-                </li>
-              </ul>
-            </>
+            <LegalDocumentViewer
+              docType="privacy"
+              onSwitchDoc={(next) => handleSelectSection(next === 'privacy' ? 'privacy' : 'terms')}
+            />
           )}
 
           {section === 'terms' && (
-            <>
-              <h2 className="text-xl font-bold text-[#0A192F] dark:text-white">Terms of Service</h2>
-              <p>
-                By creating an account or accessing BellBird, you retain ownership of the content you post while granting BellBird permission to display it according to your privacy settings.
-              </p>
-              <ul className="list-disc pl-5 space-y-2">
-                <li>
-                  <strong>Account Security:</strong> Keep your credentials private and notify us immediately if you suspect unauthorized access.
-                </li>
-                <li>
-                  <strong>Enforcement:</strong> Accounts that repeatedly violate Community Guidelines may be temporarily suspended or permanently banned.
-                </li>
-                <li>
-                  <strong>Appeals:</strong> If you believe a moderation decision was made in error, submit an appeal under the Moderation Appeals tab.
-                </li>
-              </ul>
-            </>
+            <LegalDocumentViewer
+              docType="terms"
+              onSwitchDoc={(next) => handleSelectSection(next === 'privacy' ? 'privacy' : 'terms')}
+            />
           )}
 
           {section === 'appeals' && (

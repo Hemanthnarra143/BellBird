@@ -8,19 +8,19 @@ def appHost = project.hasProperty('APP_HOST')
 
 def appVersionCode = project.hasProperty('APP_VERSION_CODE')
         ? project.property('APP_VERSION_CODE').toString().toInteger()
-        : 3
+        : 5
 
 def appVersionName = project.hasProperty('APP_VERSION_NAME')
         ? project.property('APP_VERSION_NAME').toString()
-        : '1.0.2'
+        : '1.0.4'
 
 android {
-    namespace 'com.bellbird.myapp'
+    namespace 'studio.ai.bellbird.social'
     compileSdk 35
 
     defaultConfig {
-        applicationId "com.bellbird.myapp"
-        minSdk 23
+        applicationId "studio.ai.bellbird.social"
+        minSdk 24
         targetSdk 35
         versionCode appVersionCode
         versionName appVersionName
@@ -73,6 +73,7 @@ android {
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'com.google.android.material:material:1.12.0'
-    // Official Android Browser Helper for Trusted Web Activity (TWA)
-    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.6.2'
+    // Official Android Browser Helper for Trusted Web Activity (TWA) — stable API 35 release
+    implementation 'androidx.browser:browser:1.8.0'
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
 }

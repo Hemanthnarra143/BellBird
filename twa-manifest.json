@@ -1,5 +1,5 @@
 {
-  "packageId": "com.bellbird.myapp",
+  "packageId": "studio.ai.bellbird.social",
   "host": "bellbird.ai.studio",
   "name": "BellBird - Social Network",
   "launcherName": "BellBird",
@@ -15,8 +15,8 @@
   "startUrl": "/",
   "iconUrl": "https://bellbird.ai.studio/icons/icon-512.png",
   "maskableIconUrl": "https://bellbird.ai.studio/icons/icon-maskable-512.png",
-  "appVersionName": "1.0.2",
-  "appVersionCode": 3,
+  "appVersionName": "1.0.4",
+  "appVersionCode": 5,
   "shortcuts": [
     {
       "name": "Feed",

@@ -67,10 +67,19 @@ import {
 } from './src/db/queries.ts';
 import {
   resolveAppOrigin,
+  isPreviewStagingHost,
   buildRobotsTxt,
-  buildSitemapXml,
+  buildSitemapIndexXml,
+  buildSitemapPartitionXml,
+  buildPublicRssXml,
+  getAllMergedSeoPages,
+  saveSeoPageSetting,
+  resetSeoPageSettings,
+  getTopicPublicPosts,
   resolveRouteSeo,
   injectSeoIntoHtml,
+  SITEMAP_PARTITIONS,
+  type SitemapPartition,
 } from './src/seo/serverSeo.ts';
 import {
   optionalAuth,
@@ -2914,6 +2923,12 @@ async function startServer() {
         }
       }
     }
+    const fingerprints = [
+      '2B:13:6C:5A:11:C4:1B:99:83:6C:BD:6C:51:9C:59:D0:D9:0C:8A:66:81:26:E2:B6:6B:7A:3D:4D:6F:84:C6:E9',
+      'A4:03:0B:92:8B:A5:E4:66:3A:79:0D:FC:89:14:C8:BA:F7:C0:85:02:68:65:56:CE:DA:42:6B:65:8E:0B:07:01',
+      '8C:E5:3D:3C:E5:03:6A:C4:F0:49:C8:7E:A6:1A:F5:18:D5:A5:8C:0E:97:16:0D:1E:A9:A5:B2:9C:FD:1F:10:8F',
+      '08:16:56:F4:39:29:D3:93:BA:51:39:95:30:44:91:3B:21:E4:EB:AE:EF:A8:E5:28:AA:42:69:45:1B:4C:24:EE',
+    ];
     return res.status(200).end(
       JSON.stringify(
         [
@@ -2924,13 +2939,19 @@ async function startServer() {
             ],
             target: {
               namespace: 'android_app',
+              package_name: 'studio.ai.bellbird.social',
+              sha256_cert_fingerprints: fingerprints,
+            },
+          },
+          {
+            relation: [
+              'delegate_permission/common.handle_all_urls',
+              'delegate_permission/common.get_login_creds',
+            ],
+            target: {
+              namespace: 'android_app',
               package_name: 'com.bellbird.myapp',
-              sha256_cert_fingerprints: [
-                '2B:13:6C:5A:11:C4:1B:99:83:6C:BD:6C:51:9C:59:D0:D9:0C:8A:66:81:26:E2:B6:6B:7A:3D:4D:6F:84:C6:E9',
-                'A4:03:0B:92:8B:A5:E4:66:3A:79:0D:FC:89:14:C8:BA:F7:C0:85:02:68:65:56:CE:DA:42:6B:65:8E:0B:07:01',
-                '8C:E5:3D:3C:E5:03:6A:C4:F0:49:C8:7E:A6:1A:F5:18:D5:A5:8C:0E:97:16:0D:1E:A9:A5:B2:9C:FD:1F:10:8F',
-                '08:16:56:F4:39:29:D3:93:BA:51:39:95:30:44:91:3B:21:E4:EB:AE:EF:A8:E5:28:AA:42:69:45:1B:4C:24:EE',
-              ],
+              sha256_cert_fingerprints: fingerprints,
             },
           },
         ],
@@ -2959,7 +2980,211 @@ async function startServer() {
     return res.status(404).json({ error: 'Upload certificate not found' });
   });
 
-  // --- TECHNICAL SEO: DYNAMIC ROBOTS.TXT & XML SITEMAP ---
+  app.get('/api/play-bundle/BellBird-release.aab', (_req, res) => {
+    const candidates = [
+      path.resolve(process.cwd(), 'android', 'BellBird-release.aab'),
+      path.resolve(process.cwd(), 'public', 'downloads', 'BellBird-release.aab'),
+      path.resolve(process.cwd(), 'dist', 'downloads', 'BellBird-release.aab'),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Content-Disposition', 'attachment; filename="BellBird-release.aab"');
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.sendFile(candidate);
+      }
+    }
+    return res.status(404).json({ error: 'App bundle not found' });
+  });
+
+  app.get('/api/play-bundle/info', (_req, res) => {
+    const candidates = [
+      path.resolve(process.cwd(), 'android', 'BellBird-release.aab'),
+      path.resolve(process.cwd(), 'public', 'downloads', 'BellBird-release.aab'),
+      path.resolve(process.cwd(), 'dist', 'downloads', 'BellBird-release.aab'),
+    ];
+    const found = candidates.find((p) => fs.existsSync(p));
+    const sizeBytes = found ? fs.statSync(found).size : 0;
+    return res.json({
+      available: Boolean(found),
+      filename: 'BellBird-release.aab',
+      packageName: 'studio.ai.bellbird.social',
+      versionName: '1.0.4',
+      versionCode: 5,
+      targetSdk: 35,
+      minSdk: 24,
+      host: 'bellbird.ai.studio',
+      sizeBytes,
+      sha1: '47:66:11:D5:69:58:7F:F3:F7:E0:47:12:4B:EC:E6:77:2E:36:AC:25',
+      sha256: '2B:13:6C:5A:11:C4:1B:99:83:6C:BD:6C:51:9C:59:D0:D9:0C:8A:66:81:26:E2:B6:6B:7A:3D:4D:6F:84:C6:E9',
+      downloadUrl: '/api/play-bundle/BellBird-release.aab',
+      certificateUrl: '/api/play-bundle/upload-certificate.pem',
+    });
+  });
+
+  // --- PUBLIC TOPIC HUBS API (/api/topics/:slug) ---
+  app.get('/api/topics/:slug', async (req, res) => {
+    try {
+      const slug = String(req.params.slug || '');
+      const page = parseInt(String(req.query.page || '1'), 10) || 1;
+      const limit = parseInt(String(req.query.limit || '10'), 10) || 10;
+      const data = await getTopicPublicPosts(slug, page, limit);
+      if (!data) {
+        return res.status(404).json({ error: 'Topic not found' });
+      }
+      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+      return res.json(data);
+    } catch (err) {
+      console.error('[SEO] Topic API error:', err);
+      return res.status(500).json({ error: 'Failed to load topic discussions' });
+    }
+  });
+
+  // --- PRIVACY-CONSCIOUS SEO ANALYTICS (STRICTLY WHITELISTED EVENTS, ZERO PII) ---
+  const seoEventSchema = z.object({
+    event: z.enum([
+      'organic_landing_view',
+      'signup_started',
+      'signup_completed',
+      'app_store_click',
+      'activation_event',
+    ]),
+    path: z.string().max(160).regex(/^\/[a-zA-Z0-9/_@.-]*$/).default('/'),
+    referrerDomain: z.string().max(80).optional().default('direct'),
+    source: z.string().max(48).optional(),
+    target: z.string().max(48).optional(),
+  });
+
+  const seoMetricsStore = {
+    startedAt: new Date().toISOString(),
+    totals: {
+      organic_landing_view: 0,
+      signup_started: 0,
+      signup_completed: 0,
+      app_store_click: 0,
+      activation_event: 0,
+    } as Record<string, number>,
+    byPath: new Map<string, number>(),
+    byReferrer: new Map<string, number>(),
+  };
+
+  app.post('/api/analytics/seo-event', apiLimiter, (req, res) => {
+    const parsed = seoEventSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid SEO event payload' });
+    }
+    const { event, path: safePath, referrerDomain } = parsed.data;
+    seoMetricsStore.totals[event] = (seoMetricsStore.totals[event] || 0) + 1;
+
+    if (event === 'organic_landing_view') {
+      if (seoMetricsStore.byPath.size < 200 || seoMetricsStore.byPath.has(safePath)) {
+        seoMetricsStore.byPath.set(safePath, (seoMetricsStore.byPath.get(safePath) || 0) + 1);
+      }
+      const refKey = referrerDomain.slice(0, 64);
+      if (seoMetricsStore.byReferrer.size < 100 || seoMetricsStore.byReferrer.has(refKey)) {
+        seoMetricsStore.byReferrer.set(refKey, (seoMetricsStore.byReferrer.get(refKey) || 0) + 1);
+      }
+    }
+
+    return res.status(202).json({ ok: true });
+  });
+
+  app.get('/api/admin/seo-summary', requireAdmin, (_req, res) => {
+    const topLandingPages = Array.from(seoMetricsStore.byPath.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 20)
+      .map(([landingPath, views]) => ({ path: landingPath, views }));
+
+    const topReferrers = Array.from(seoMetricsStore.byReferrer.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 15)
+      .map(([domain, count]) => ({ domain, count }));
+
+    return res.json({
+      startedAt: seoMetricsStore.startedAt,
+      totals: seoMetricsStore.totals,
+      topLandingPages,
+      topReferrers,
+    });
+  });
+
+  // --- PER-PAGE SEO SETTINGS REGISTRY (8-FIELD PATTERN) ---
+  const saveSeoPageSchema = z.object({
+    path: z.string().trim().min(1).max(160).regex(/^\/[a-zA-Z0-9/_:@.-]*$/),
+    urlSlug: z.string().trim().min(1).max(160),
+    parentPage: z.string().trim().min(1).max(120),
+    focusKeyword: z.string().trim().min(2).max(80),
+    titleTag: z.string().trim().min(10).max(90),
+    metaDescription: z.string().trim().min(30).max(200),
+    indexable: z.boolean(),
+    indexStatus: z.enum([
+      'Index, Follow',
+      'Noindex, Nofollow',
+      'Conditional (Quality & Privacy Gated)',
+    ]),
+  });
+
+  app.get('/api/seo/pages', async (req, res) => {
+    try {
+      const origin = resolveAppOrigin(req);
+      const pages = await getAllMergedSeoPages(origin);
+      const indexableCount = pages.filter((p) => p.indexable).length;
+      const noIndexCount = pages.length - indexableCount;
+      const customizedCount = pages.filter((p) => p.isCustomized).length;
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.json({
+        origin,
+        total: pages.length,
+        indexableCount,
+        noIndexCount,
+        customizedCount,
+        pages,
+      });
+    } catch (err) {
+      console.error('[SEO] Failed to list SEO page settings:', err);
+      return res.status(500).json({ error: 'Failed to load SEO page settings' });
+    }
+  });
+
+  app.put('/api/seo/pages', requireAuth, async (req, res) => {
+    const parsed = saveSeoPageSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid page SEO settings payload',
+      });
+    }
+    try {
+      const origin = resolveAppOrigin(req);
+      const updated = await saveSeoPageSetting(parsed.data, req.authUser?.id ?? null, origin);
+      return res.json({ ok: true, page: updated });
+    } catch (err: any) {
+      console.error('[SEO] Failed to save SEO page setting:', err);
+      return res.status(400).json({ error: err?.message || 'Failed to save page SEO setting' });
+    }
+  });
+
+  app.post('/api/seo/pages/reset', requireAuth, async (req, res) => {
+    try {
+      const targetPath =
+        typeof req.body?.path === 'string' && req.body.path.trim().startsWith('/')
+          ? req.body.path.trim()
+          : undefined;
+      await resetSeoPageSettings(targetPath);
+      const origin = resolveAppOrigin(req);
+      const pages = await getAllMergedSeoPages(origin);
+      return res.json({
+        ok: true,
+        resetScope: targetPath || 'all',
+        total: pages.length,
+        pages,
+      });
+    } catch (err) {
+      console.error('[SEO] Failed to reset SEO page settings:', err);
+      return res.status(500).json({ error: 'Failed to reset SEO page settings' });
+    }
+  });
+
+  // --- TECHNICAL SEO: DYNAMIC ROBOTS.TXT, SITEMAP INDEX & PARTITIONED SITEMAPS ---
   app.get('/robots.txt', (req, res) => {
     const origin = resolveAppOrigin(req);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -2967,16 +3192,104 @@ async function startServer() {
     return res.status(200).send(buildRobotsTxt(origin));
   });
 
-  app.get('/sitemap.xml', async (req, res) => {
+  app.get('/sitemap.xml', (req, res) => {
     try {
       const origin = resolveAppOrigin(req);
-      const xml = await buildSitemapXml(origin);
+      const xml = buildSitemapIndexXml(origin);
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
       res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
       return res.status(200).send(xml);
     } catch (err) {
-      console.error('[SEO] Sitemap error:', err);
-      return res.status(500).type('text/plain').send('Failed to generate sitemap');
+      console.error('[SEO] Sitemap index error:', err);
+      return res.status(500).type('text/plain').send('Failed to generate sitemap index');
+    }
+  });
+
+  app.get('/sitemaps/:partition.xml', async (req, res) => {
+    const rawPartition = String(req.params.partition || '').toLowerCase();
+    if (!SITEMAP_PARTITIONS.includes(rawPartition as SitemapPartition)) {
+      return res.status(404).type('text/plain').send('Sitemap partition not found');
+    }
+    try {
+      const origin = resolveAppOrigin(req);
+      const xml = await buildSitemapPartitionXml(rawPartition as SitemapPartition, origin);
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+      return res.status(200).send(xml);
+    } catch (err) {
+      console.error(`[SEO] Sitemap partition (${rawPartition}) error:`, err);
+      return res.status(500).type('text/plain').send('Failed to generate sitemap partition');
+    }
+  });
+
+  app.get('/feed.xml', async (req, res) => {
+    try {
+      const origin = resolveAppOrigin(req);
+      const xml = await buildPublicRssXml(origin);
+      res.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+      return res.status(200).send(xml);
+    } catch (err) {
+      console.error('[SEO] RSS feed error:', err);
+      return res.status(500).type('text/plain').send('Failed to generate RSS feed');
+    }
+  });
+
+  app.get('/:indexNowKey.txt', (req, res, next) => {
+    const configuredKey = process.env.INDEXNOW_KEY?.trim();
+    if (
+      configuredKey &&
+      /^[a-zA-Z0-9-]{8,128}$/.test(configuredKey) &&
+      req.params.indexNowKey === configuredKey
+    ) {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.status(200).send(configuredKey);
+    }
+    return next();
+  });
+
+  app.post('/api/admin/seo-ping', requireAdmin, async (req, res) => {
+    const configuredKey = process.env.INDEXNOW_KEY?.trim();
+    if (!configuredKey || !/^[a-zA-Z0-9-]{8,128}$/.test(configuredKey)) {
+      return res.status(400).json({
+        error: 'INDEXNOW_KEY is not configured in environment variables.',
+      });
+    }
+    const origin = resolveAppOrigin(req);
+    const host = new URL(origin).host;
+    const urlList = [
+      `${origin}/`,
+      `${origin}/features`,
+      `${origin}/download`,
+      `${origin}/help`,
+      `${origin}/safety`,
+      `${origin}/privacy`,
+      `${origin}/about`,
+      `${origin}/terms`,
+      `${origin}/privacy-policy`,
+      `${origin}/feed.xml`,
+    ];
+    try {
+      const pingRes = await fetch('https://api.indexnow.org/indexnow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          host,
+          key: configuredKey,
+          keyLocation: `${origin}/${configuredKey}.txt`,
+          urlList,
+        }),
+      });
+      return res.status(200).json({
+        ok: pingRes.ok,
+        status: pingRes.status,
+        submittedCount: urlList.length,
+        host,
+      });
+    } catch (err) {
+      console.error('[SEO] IndexNow ping error:', err);
+      return res.status(502).json({ error: 'Failed to submit URLs to IndexNow' });
     }
   });
 
@@ -2996,15 +3309,19 @@ async function startServer() {
         const templatePath = path.resolve(process.cwd(), 'index.html');
         const rawTemplate = fs.readFileSync(templatePath, 'utf8');
         const origin = resolveAppOrigin(req);
-        const seo = await resolveRouteSeo(req.path, origin);
+        const isStaging = isPreviewStagingHost(req);
+        const seo = await resolveRouteSeo(req.originalUrl, origin);
+        if (isStaging) {
+          seo.noIndex = true;
+        }
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
         const html = injectSeoIntoHtml(transformed, seo);
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.setHeader('Link', `<${seo.canonicalUrl}>; rel="canonical"`);
-        if (seo.noIndex) {
+        if (seo.noIndex || isStaging) {
           res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         }
-        return res.status(200).send(html);
+        return res.status(seo.statusCode).send(html);
       } catch (err) {
         vite.ssrFixStacktrace(err as Error);
         return next(err);
@@ -3019,33 +3336,63 @@ async function startServer() {
       : path.join(distPath, 'index.html');
     const cachedIndexHtml = fs.existsSync(indexPath) ? fs.readFileSync(indexPath, 'utf8') : null;
 
+    app.get('/sw.js', (_req, res) => {
+      const swPath = fs.existsSync(path.join(staticRoot, 'sw.js'))
+        ? path.join(staticRoot, 'sw.js')
+        : path.resolve(process.cwd(), 'public', 'sw.js');
+      if (fs.existsSync(swPath)) {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Service-Worker-Allowed', '/');
+        return res.sendFile(swPath);
+      }
+      return res.status(404).type('text/plain').send('Service worker not found');
+    });
+
     app.use(
       '/assets',
       express.static(path.join(staticRoot, 'assets'), {
         maxAge: '1y',
         immutable: true,
+        fallthrough: false,
       })
     );
+    app.use('/assets', (_err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      return res.status(404).type('text/plain').send('Asset not found');
+    });
     app.use(express.static(staticRoot, { dotfiles: 'allow', index: false }));
     app.use(async (req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         return next();
+      }
+      if (
+        req.path.startsWith('/api/') ||
+        req.path.startsWith('/assets/') ||
+        req.path.startsWith('/ws') ||
+        /\.[a-zA-Z0-9]{2,8}$/.test(req.path)
+      ) {
+        return res.status(404).type('text/plain').send('Not Found');
       }
       if (!cachedIndexHtml) {
         return res.status(404).send('Not Found');
       }
       try {
         const origin = resolveAppOrigin(req);
-        const seo = await resolveRouteSeo(req.path, origin);
+        const isStaging = isPreviewStagingHost(req);
+        const seo = await resolveRouteSeo(req.originalUrl, origin);
+        if (isStaging) {
+          seo.noIndex = true;
+        }
         const html = injectSeoIntoHtml(cachedIndexHtml, seo);
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.setHeader('Link', `<${seo.canonicalUrl}>; rel="canonical"`);
-        if (seo.noIndex) {
+        if (seo.noIndex || isStaging) {
           res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         }
-        return res.status(200).send(html);
+        return res.status(seo.statusCode).send(html);
       } catch {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         return res.status(200).type('html').send(cachedIndexHtml);
       }
     });

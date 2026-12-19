@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "BellBird - Social Network",
+  "name": "BellBird – Social Media",
   "short_name": "BellBird",
-  "description": "A clean, fast social media network with real-time translation, verified creator badges, rich multimedia posts, and full-text search.",
+  "description": "BellBird is the official social media platform to share posts, follow people, explore curated topics, and join real-time conversations with full privacy controls.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -14,8 +14,8 @@
   "related_applications": [
     {
       "platform": "play",
-      "id": "com.bellbird.myapp",
-      "url": "https://play.google.com/store/apps/details?id=com.bellbird.myapp"
+      "id": "studio.ai.bellbird.social",
+      "url": "https://play.google.com/store/apps/details?id=studio.ai.bellbird.social"
     }
   ],
   "icons": [

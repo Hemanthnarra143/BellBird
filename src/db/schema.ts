@@ -547,6 +547,21 @@ export const auditLogs = pgTable(
   (table) => [index('audit_logs_created_at_idx').on(table.createdAt)]
 );
 
+// --- PER-PAGE SEO SETTINGS REGISTRY ---
+
+export const seoPageSettings = pgTable('seo_page_settings', {
+  path: text('path').primaryKey(),
+  urlSlug: text('url_slug').notNull(),
+  parentPage: text('parent_page').notNull(),
+  focusKeyword: text('focus_keyword').notNull(),
+  titleTag: text('title_tag').notNull(),
+  metaDescription: text('meta_description').notNull(),
+  indexable: boolean('indexable').notNull().default(true),
+  indexStatus: text('index_status').notNull().default('Index, Follow'),
+  updatedBy: integer('updated_by').references(() => users.id, { onDelete: 'set null' }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 // --- DRIZZLE RELATIONS ---
 
 export const usersRelations = relations(users, ({ one, many }) => ({

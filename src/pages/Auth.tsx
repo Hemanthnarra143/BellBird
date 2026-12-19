@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { signInWithPopup } from 'firebase/auth';
 import {
@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import { useAuthStore } from '../store/useStore';
+import { trackSeoEvent } from '../lib/seoAnalytics';
 import clsx from 'clsx';
 
 export default function Auth() {
@@ -48,6 +49,12 @@ export default function Auth() {
   const [otpLoading, setOtpLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (mode === 'register') {
+      trackSeoEvent('signup_started', { source: 'auth_register' });
+    }
+  }, [mode]);
 
   const handleGoogleSignIn = async () => {
     setError(null);
@@ -199,6 +206,7 @@ export default function Auth() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Registration failed.');
+      trackSeoEvent('signup_completed', { source: 'email_register' });
       login(data.user, data.token);
       navigate('/');
     } catch (err: any) {

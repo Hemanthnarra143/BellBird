@@ -18,7 +18,15 @@ export default function PostDetail() {
   const postFirstHttpImg = post?.media?.find(
     (m) => m.type !== 'video' && /^https?:\/\//i.test(m.url)
   );
-  const isIndexablePost = Boolean(post && (!post.visibility || post.visibility === 'public'));
+  const isSubstantivePost = Boolean(
+    post && (post.content.trim().length >= 20 || (post.media?.length ?? 0) > 0)
+  );
+  const isIndexablePost = Boolean(
+    post && (!post.visibility || post.visibility === 'public') && isSubstantivePost
+  );
+  const authorCanonicalPath = post?.author?.username
+    ? `/@${encodeURIComponent(post.author.username)}`
+    : '';
 
   useSeo({
     title: post
@@ -32,40 +40,58 @@ export default function PostDetail() {
     image: postFirstHttpImg?.url || null,
     imageAlt: postFirstHttpImg?.altText || (post ? `Post by ${post.author.name} on BellBird` : undefined),
     noIndex: !loading && !isIndexablePost,
-    jsonLd: isIndexablePost && post
-      ? {
-          '@context': 'https://schema.org',
-          '@type': 'SocialMediaPosting',
-          headline: post.content.replace(/\s+/g, ' ').trim().slice(0, 110),
-          articleBody: post.content,
-          datePublished: post.createdAt,
-          ...(post.editedAt ? { dateModified: post.editedAt } : {}),
-          url: `${window.location.origin}/post/${post.id}`,
-          author: {
-            '@type': 'Person',
-            name: post.author.name,
-            alternateName: `@${post.author.username}`,
-            url: `${window.location.origin}/profile/${post.author.id}`,
-          },
-          interactionStatistic: [
-            {
-              '@type': 'InteractionCounter',
-              interactionType: 'https://schema.org/LikeAction',
-              userInteractionCount: post.likes,
-            },
-            {
-              '@type': 'InteractionCounter',
-              interactionType: 'https://schema.org/CommentAction',
-              userInteractionCount: post.comments,
-            },
-            {
-              '@type': 'InteractionCounter',
-              interactionType: 'https://schema.org/ShareAction',
-              userInteractionCount: post.reposts ?? 0,
-            },
-          ],
-        }
-      : null,
+    jsonLd:
+      isIndexablePost && post
+        ? {
+            '@context': 'https://schema.org',
+            '@graph': [
+              {
+                '@type': 'SocialMediaPosting',
+                headline: post.content.replace(/\s+/g, ' ').trim().slice(0, 110),
+                articleBody: post.content,
+                datePublished: post.createdAt,
+                ...(post.editedAt ? { dateModified: post.editedAt } : {}),
+                url: `${window.location.origin}/post/${post.id}`,
+                author: {
+                  '@type': 'Person',
+                  name: post.author.name,
+                  alternateName: `@${post.author.username}`,
+                  url: `${window.location.origin}${authorCanonicalPath}`,
+                },
+                interactionStatistic: [
+                  {
+                    '@type': 'InteractionCounter',
+                    interactionType: 'https://schema.org/LikeAction',
+                    userInteractionCount: post.likes,
+                  },
+                  {
+                    '@type': 'InteractionCounter',
+                    interactionType: 'https://schema.org/CommentAction',
+                    userInteractionCount: post.comments,
+                  },
+                  {
+                    '@type': 'InteractionCounter',
+                    interactionType: 'https://schema.org/ShareAction',
+                    userInteractionCount: post.reposts ?? 0,
+                  },
+                ],
+              },
+              {
+                '@type': 'BreadcrumbList',
+                itemListElement: [
+                  { '@type': 'ListItem', position: 1, name: 'Home', item: `${window.location.origin}/` },
+                  {
+                    '@type': 'ListItem',
+                    position: 2,
+                    name: `@${post.author.username}`,
+                    item: `${window.location.origin}${authorCanonicalPath}`,
+                  },
+                  { '@type': 'ListItem', position: 3, name: `Post #${post.id}` },
+                ],
+              },
+            ],
+          }
+        : null,
   });
 
   useEffect(() => {
